@@ -1,0 +1,41 @@
+/* Site theme: the accent is the orange of the logo (inspection-logo-c.svg, #FF5A1F),
+ * darkened in light mode so that link text keeps a contrast of at least 4.5:1 on white. */
+:root {
+  --ifm-color-primary: #c2410c;
+  --ifm-color-primary-dark: #af3b0b;
+  --ifm-color-primary-darker: #a5370a;
+  --ifm-color-primary-darkest: #882d08;
+  --ifm-color-primary-light: #d5480d;
+  --ifm-color-primary-lighter: #df4b0e;
+  --ifm-color-primary-lightest: #f1591b;
+  --ifm-code-font-size: 95%;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #ff7a45;
+  --ifm-color-primary-dark: #ff6325;
+  --ifm-color-primary-darker: #ff5714;
+  --ifm-color-primary-darkest: #e34100;
+  --ifm-color-primary-light: #ff9165;
+  --ifm-color-primary-lighter: #ff9d76;
+  --ifm-color-primary-lightest: #ffc0a6;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+}
+
+/* Footer: the logo with the name beside it. */
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.8rem;
+  color: var(--ifm-footer-title-color);
+  font-size: 1.5rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.footer-brand:hover {
+  color: var(--ifm-footer-title-color);
+  text-decoration: none;
+}

@@ -1,0 +1,28 @@
+# Generated from private/sources/thickness_effect/material.csv.
+# Stress and stiffness in MPa; resolved values (derived ones say how).
+name: "IM7/8552"
+description: "Hexcel 8552 IM7 unitape"
+
+ply:
+  E1:      {value: 159304.380909036, unit: "MPa", provenance: published, source: "Maurya et al. 2023, NASA/TM-20230001560, Table 6: 23,105,148 psi"}
+  alpha_c: {value: 1809697.767126649, unit: "MPa", provenance: derived, source: "alpha_f' = 11.36 (gamma1C = 23.0, Murphey, Peterson, Grigoriev, doi:10.2514/1.A32841) x E1"}
+  beta_t:  {value: 1683847.3062085107, unit: "MPa", provenance: derived, source: "beta_t' = 10.57 (gamma1T = 21.4, Murphey, Peterson, Grigoriev, doi:10.2514/1.A32841) x E1"}
+  E2:      {value: 8958.612876109, unit: "MPa", provenance: published, source: "Maurya et al. 2023, NASA/TM-20230001560, Table 8 (tension)"}
+  nu12:    {value: 0.3235, unit: "-", provenance: published, source: "Maurya et al. 2023, NASA/TM-20230001560, Table 6"}
+  nu23:    {value: 0.5666176346471505, unit: "-", provenance: derived, source: "E2 / (2 G23) - 1"}
+  G23:     {value: 2859.2212541149997, unit: "MPa", provenance: published, source: "Maurya et al. 2023, NASA/TM-20230001560, Table 20 (V-notched); Haluza 2.98, Justusson 2.55 GPa"}
+  Vf:      {value: 0.58, unit: "-", provenance: derived, source: "Maurya et al. 2023, NASA/TM-20230001560, Table 1: 35 wt% resin; rho_f 1.78 (Hexcel HexTow IM7 data sheet (2023)), rho_m 1.30 (HexPly 8552)"}
+
+shear_law:   # Ramberg-Osgood, 0.7-secant
+  G12:   {value: 4699.0, unit: "MPa", provenance: derived, source: "Ramberg-Osgood fit (0.7-secant) to the mean of Maurya et al. 2023 Fig. 34, gamma <= 2 % (plot_shear_fit_maurya.py)"}
+  tau_y: {value: 80.15, unit: "MPa", provenance: derived, source: "Ramberg-Osgood fit (0.7-secant) to the mean of Maurya et al. 2023 Fig. 34, gamma <= 2 % (plot_shear_fit_maurya.py)"}
+  K:     {value: 0.007310065971483295, unit: "-", provenance: derived, source: "3 gamma_y / 7, 0.7-secant convention"}
+  n:     {value: 3.807, unit: "-", provenance: derived, source: "Ramberg-Osgood fit (0.7-secant) to the mean of Maurya et al. 2023 Fig. 34, gamma <= 2 % (plot_shear_fit_maurya.py)"}
+
+fiber:
+  E_f:      {value: 276000.0, unit: "MPa", provenance: published, source: "Hexcel HexTow IM7 data sheet (2023)"}
+  diameter: {value: 5.2, unit: "µm", provenance: published, source: "Hexcel HexTow IM7 data sheet (2023)"}
+
+matrix:
+  E_m:  {value: 4670.0, unit: "MPa", provenance: published, source: "Murphey, Peterson, Grigoriev, doi:10.2514/1.A32841"}
+  nu_m: {value: 0.35, unit: "-", provenance: assumed, source: "micromechanics.py default (only grandidier.py uses it)"}

@@ -1,0 +1,28 @@
+# Generated from private/sources/structure_effect/table_materials.csv (case 'UD MR50R12M/epoxy') and structure_effect/mr50_ud.py.
+# Stress and stiffness in MPa; resolved values (derived ones say how).
+name: "MR50R12M/epoxy"
+description: "PYROFIL MR50R12M fibre, epoxy matrix; UD plate of structure_effect"
+
+ply:
+  E1:      {value: 161184.7328, unit: "MPa", provenance: measured, source: "mr50_section.py: identified from the 4-point bending tests alone (two gauges + load), secant laws of Keryvin et al., Compos. Part B 187 (2020) 107863, their Eq. (9) with k = 0.05, all three specimens together; E0 common to tension and compression"}
+  alpha_c: {value: 2037925.67, unit: "MPa", provenance: measured, source: "mr50_section.py: identified from the 4-point bending tests alone (two gauges + load), secant laws of Keryvin et al., Compos. Part B 187 (2020) 107863, their Eq. (9) with k = 0.05, all three specimens together; E0 common to tension and compression"}
+  beta_t:  {value: 1237273.457, unit: "MPa", provenance: measured, source: "mr50_section.py: identified from the 4-point bending tests alone (two gauges + load), secant laws of Keryvin et al., Compos. Part B 187 (2020) 107863, their Eq. (9) with k = 0.05, all three specimens together; E0 common to tension and compression"}
+  E2:      {value: 5663.643326, unit: "MPa", provenance: derived, source: "mr50_ply_shear.py: Halpin-Tsai xi = 2 from E_m, E_f2, Vf"}
+  nu12:    {value: 0.3, unit: "-", provenance: assumed, source: "not measured; the value carried by data/matrix/MR50R12M_fit.csv"}
+  nu23:    {value: 0.3, unit: "-", provenance: assumed, source: "equal to nu12 (no 2-3 test), structure_effect/mr50_ud.py"}
+  G23:     {value: 2178.324356153846, unit: "MPa", provenance: derived, source: "E2 / (2 (1 + nu23)), structure_effect/mr50_ud.py"}
+  Vf:      {value: 0.6, unit: "-", provenance: given, source: "nominal fibre volume fraction of this plate"}
+
+shear_law:   # Ramberg-Osgood, 0.7-secant
+  G12:   {value: 3924.066277, unit: "MPa", provenance: derived, source: "Halpin-Tsai xi = 1 from G_m, G_f12 (finite), Vf"}
+  tau_y: {value: 45.55938166, unit: "MPa", provenance: derived, source: "mr50_ply_shear.py, SCHEME = halpin-tsai: iso-stress scaling of the resin fit (tau_y unchanged, K -> K/s, s = G12/G_m)"}
+  K:     {value: 0.004975820464, unit: "-", provenance: derived, source: "mr50_ply_shear.py, SCHEME = halpin-tsai: iso-stress scaling of the resin fit (tau_y unchanged, K -> K/s, s = G12/G_m)"}
+  n:     {value: 5.244798121, unit: "-", provenance: derived, source: "mr50_ply_shear.py, SCHEME = halpin-tsai: iso-stress scaling of the resin fit (tau_y unchanged, K -> K/s, s = G12/G_m)"}
+
+fiber:
+  E_f:      {value: 285000.0, unit: "MPa", provenance: published, source: "Mitsubishi Rayon, PYROFIL MR 50R12M product data sheet (06/06/2013): strand tensile modulus 285 GPa, filament diameter 6.0 um; supplement/MR-50R12M20130606.pdf"}
+  diameter: {value: 6.0, unit: "µm", provenance: published, source: "Mitsubishi Rayon, PYROFIL MR 50R12M product data sheet (06/06/2013): strand tensile modulus 285 GPa, filament diameter 6.0 um; supplement/MR-50R12M20130606.pdf"}
+
+matrix:
+  E_m:  {value: 2933.585407, unit: "MPa", provenance: derived, source: "E_m = 2 G_m (1 + nu_m) with nu_m = 0.3 assumed, as written in data/matrix/MR50R12M_fit.csv"}
+  nu_m: {value: 0.2999999995568563, unit: "-", provenance: derived, source: "E_m / (2 G_m) - 1, structure_effect/mr50_ud.py"}

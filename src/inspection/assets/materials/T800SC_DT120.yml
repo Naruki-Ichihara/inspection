@@ -1,0 +1,28 @@
+# Generated from private/sources/thickness_effect/material_t800sc_dt120.csv.
+# Stress and stiffness in MPa; resolved values (derived ones say how).
+name: "T800SC/DT120"
+description: "Mechin et al. 2025, pair S8"
+
+ply:
+  E1:      {value: 132994.14964817517, unit: "MPa", provenance: derived, source: "mechin_s8.axial_law: E1 from Mechin et al. 2025 Table 5 (both faces averaged), alpha = alpha_f E1, beta = beta_f E1 with alpha_f = beta_f = 12 (Keryvin & Marchandise 2024, Table 2, T800S)"}
+  alpha_c: {value: 1595929.795778102, unit: "MPa", provenance: derived, source: "mechin_s8.axial_law: E1 from Mechin et al. 2025 Table 5 (both faces averaged), alpha = alpha_f E1, beta = beta_f E1 with alpha_f = beta_f = 12 (Keryvin & Marchandise 2024, Table 2, T800S)"}
+  beta_t:  {value: 1595929.795778102, unit: "MPa", provenance: derived, source: "mechin_s8.axial_law: E1 from Mechin et al. 2025 Table 5 (both faces averaged), alpha = alpha_f E1, beta = beta_f E1 with alpha_f = beta_f = 12 (Keryvin & Marchandise 2024, Table 2, T800S)"}
+  E2:      {value: 5815.68614937, unit: "MPa", provenance: derived, source: "Halpin-Tsai xi = 2 from E_m and E_f2 at Vf (mechin_s8.resin_and_e2)"}
+  nu12:    {value: 0.32, unit: "-", provenance: assumed, source: "structure_effect table_materials.csv, case 'Mechin 2025 laminate'"}
+  nu23:    {value: 0.32, unit: "-", provenance: assumed, source: "equal to nu12 (no 2-3 test)"}
+  G23:     {value: 2202.911420215909, unit: "MPa", provenance: derived, source: "E2 / (2 (1 + nu23))"}
+  Vf:      {value: 0.55, unit: "-", provenance: published, source: "structure_effect table_materials.csv, case 'Mechin 2025 laminate'"}
+
+shear_law:   # Ramberg-Osgood, 0.7-secant
+  G12:   {value: 3330.0, unit: "MPa", provenance: published, source: "structure_effect table_materials.csv, case 'Mechin 2025 S8'"}
+  tau_y: {value: 37.962, unit: "MPa", provenance: derived, source: "G12 gamma_y"}
+  K:     {value: 0.004885714285714286, unit: "-", provenance: derived, source: "3 gamma_y / 7, 0.7-secant convention"}
+  n:     {value: 4.02, unit: "-", provenance: published, source: "structure_effect table_materials.csv, case 'Mechin 2025 S8'"}
+
+fiber:
+  E_f:      {value: 294000.0, unit: "MPa", provenance: published, source: "structure_effect table_materials.csv, case 'Mechin 2025 S8'"}
+  diameter: {value: 5.0, unit: "µm", provenance: published, source: "structure_effect table_materials.csv, case 'Mechin 2025 S8'"}
+
+matrix:
+  E_m:  {value: 3484.0, unit: "MPa", provenance: derived, source: "2 G_m (1 + nu_m)"}
+  nu_m: {value: 0.3, unit: "-", provenance: assumed, source: "structure_effect table_materials.csv, case 'Mechin 2025 laminate'"}
