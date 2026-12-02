@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Sample data placed in assets/ stays local; only the material files are tracked
+/src/inspection/assets/*
+!/src/inspection/assets/materials/

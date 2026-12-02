@@ -8,7 +8,7 @@ import pytest
 import tifffile
 from PIL import Image
 
-from inspection.io import read_image, read_sequence, read_volume, write_vti
+from inspection.io import read_image, read_sequence, read_volume, sequence_files, write_vti
 
 RNG = np.random.default_rng(0)
 
@@ -120,6 +120,40 @@ def test_sequence_errors(tmp_path):
     tifffile.imwrite(tmp_path / "m1.tif", np.zeros((4, 5), np.uint8))
     with pytest.raises(ValueError, match="differs"):
         read_sequence(tmp_path / "m*.tif")
+
+
+def test_sequence_files_natural_order(tmp_path):
+    for i in (10, 9, 1):
+        tifffile.imwrite(tmp_path / f"s{i}.tif", np.zeros((2, 2), np.uint8))
+    assert [p.name for p in sequence_files(tmp_path / "s*.tif")] == ["s1.tif", "s9.tif", "s10.tif"]
+    assert sequence_files(tmp_path / "none*.tif") == []
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_progress_reports_and_cancels(tmp_path):
+    vol = _img(np.uint8, (5, 6, 7))  # 3 or 4 pages would be written as one planar colour page
+    for i, im in enumerate(vol):
+        tifffile.imwrite(tmp_path / f"p{i}.tif", im)
+    tifffile.imwrite(tmp_path / "stack.tif", vol)
+
+    calls = []
+    read_sequence(tmp_path / "p*.tif", progress=lambda d, n: calls.append((d, n)))
+    assert calls == [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]
+    calls.clear()
+    read_volume(tmp_path / "stack.tif", slices=(1, 4), progress=lambda d, n: calls.append((d, n)))
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+
+    def stop_after_two(done, total):
+        if done == 2:
+            raise _Stop
+
+    with pytest.raises(_Stop):
+        read_sequence(tmp_path / "p*.tif", progress=stop_after_two)
+    with pytest.raises(_Stop):
+        read_volume(tmp_path / "stack.tif", progress=stop_after_two)
 
 
 # --- multi-page TIFF --------------------------------------------------------------------

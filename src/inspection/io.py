@@ -22,14 +22,15 @@ from __future__ import annotations
 import glob
 import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
 
-__all__ = ["read_image", "read_sequence", "read_volume", "write_vti"]
+__all__ = ["read_image", "read_sequence", "read_volume", "sequence_files", "write_vti"]
 
 Crop = tuple[slice, slice]
+Progress = Callable[[int, int], object]
 _LUMA = np.array([0.299, 0.587, 0.114])
 _TIFF = {".tif", ".tiff"}
 _DICOM = {".dcm", ".dicom"}
@@ -110,16 +111,45 @@ def _natural_key(path: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", path)]
 
 
-def read_sequence(files: str | Path | Sequence[str | Path], crop: Crop | None = None) -> np.ndarray:
+def sequence_files(pattern: str | Path) -> list[Path]:
+    """Files matching a glob pattern, ordered by their numbers.
+
+    The order :func:`read_sequence` uses for a pattern: ``scan_9`` before ``scan_10``.
+
+    Parameters
+    ----------
+    pattern
+        Glob pattern, e.g. ``"scans/*.tif"``.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The matches, possibly empty.
+    """
+    return [Path(p) for p in sorted(glob.glob(str(pattern)), key=_natural_key)]
+
+
+def read_sequence(
+    files: str | Path | Sequence[str | Path],
+    crop: Crop | None = None,
+    progress: Progress | None = None,
+) -> np.ndarray:
     """Read a sequence of slices, one file per slice, into a volume.
+
+    The volume is allocated once and filled slice by slice, so the memory used is the
+    volume itself.
 
     Parameters
     ----------
     files
         A glob pattern (``"scan_*.tif"``), whose matches are ordered by their numbers
-        (``scan_9`` before ``scan_10``); or a list of paths, read in the order given.
+        (``scan_9`` before ``scan_10``, see :func:`sequence_files`); or a list of paths,
+        read in the order given.
     crop
         ``(y, x)`` ranges applied to each slice as it is read.
+    progress
+        Called as ``progress(done, total)`` after each slice. An exception raised in it
+        stops the reading and propagates, which is how a caller cancels.
 
     Returns
     -------
@@ -132,7 +162,7 @@ def read_sequence(files: str | Path | Sequence[str | Path], crop: Crop | None = 
         If nothing matches, or the slices differ in shape or dtype.
     """
     if isinstance(files, (str, Path)):
-        paths = sorted(glob.glob(str(files)), key=_natural_key)
+        paths = [str(p) for p in sequence_files(files)]
         if not paths:
             raise ValueError(f"no files match {str(files)!r}")
     else:
@@ -145,6 +175,9 @@ def read_sequence(files: str | Path | Sequence[str | Path], crop: Crop | None = 
     vol = np.empty((len(paths), *first.shape), dtype=first.dtype)
     vol[0] = first
     n_colour = int(colour)
+    total = len(paths)
+    if progress is not None:
+        progress(1, total)
     for i, p in enumerate(paths[1:], start=1):
         arr, colour = _read_2d(Path(p))
         arr = arr[crop] if crop is not None else arr
@@ -155,13 +188,18 @@ def read_sequence(files: str | Path | Sequence[str | Path], crop: Crop | None = 
             )
         vol[i] = arr
         n_colour += colour
+        if progress is not None:
+            progress(i + 1, total)
     if n_colour:
         _warn_colour(n_colour, Path(paths[0]).name + " ...")
     return vol
 
 
 def read_volume(
-    path: str | Path, slices: tuple[int, int] | None = None, crop: Crop | None = None
+    path: str | Path,
+    slices: tuple[int, int] | None = None,
+    crop: Crop | None = None,
+    progress: Progress | None = None,
 ) -> np.ndarray:
     """Read a multi-page TIFF stack (one page per slice).
 
@@ -175,6 +213,9 @@ def read_volume(
         ``(start, stop)`` page range, as in ``range``; default all pages.
     crop
         ``(y, x)`` ranges applied to each page as it is read.
+    progress
+        Called as ``progress(done, total)`` after each page; an exception raised in it
+        stops the reading and propagates.
 
     Returns
     -------
@@ -199,6 +240,8 @@ def read_volume(
                 raise ValueError(f"{path}: page {i} has shape {arr.shape}, not {out.shape[1:]}")
             out[k] = arr
             n_colour += colour
+            if progress is not None:
+                progress(k + 1, stop - start)
     if n_colour:
         _warn_colour(n_colour, path.name)
     return out

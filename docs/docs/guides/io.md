@@ -17,7 +17,12 @@ img = read_image("slice_0001.dcm")                # one slice
 ```
 
 - **Order.** A glob pattern is ordered by the numbers in the file names
-  (`scan_9` before `scan_10`); a list is read in the order given.
+  (`scan_9` before `scan_10`); a list is read in the order given. `sequence_files(pattern)`
+  returns the files in that order without reading them, e.g. to read a range of slices as
+  `read_sequence(sequence_files("scan_*.tif")[100:600])`.
+- **Progress.** `progress=callback` is called as `callback(done, total)` after each slice.
+  An exception raised in the callback stops the reading and propagates; that is how a
+  caller cancels.
 - **Cropping while reading.** `crop=(y_range, x_range)` with two slices, e.g.
   `crop=(slice(100, 900), slice(50, 950))`, is applied to each slice as it is read, so a
   large scan never has to fit in memory uncropped.
