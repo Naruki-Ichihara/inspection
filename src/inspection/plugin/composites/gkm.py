@@ -178,6 +178,7 @@ def bend(
     thickness: float | None = None,
     layup: Sequence[tuple[float, float]] | None = None,
     settings: Settings = Settings(),
+    progress=None,
 ) -> BendingResult:
     """Kink initiation in pure bending, marched in curvature.
 
@@ -194,6 +195,10 @@ def bend(
         ...]``; the beam thickness is their sum.
     settings
         Numerical settings.
+    progress
+        Called as ``progress(done, total)`` after each curvature step (``total`` steps
+        reach ``settings.max_strain``; kinking usually stops the march well before). An
+        exception raised in it stops the computation and propagates.
 
     Returns
     -------
@@ -231,7 +236,13 @@ def bend(
     eps_max = settings.max_strain
     kaps = np.linspace(2 * eps_max / h / settings.n_kappa, 2 * eps_max / h, settings.n_kappa)
     r = multi_w_bending_march(
-        z, dx, [kernel(w) for w in settings.w_grid()], kaps, eps_max, 1e-6 * np.ones(n)
+        z,
+        dx,
+        [kernel(w) for w in settings.w_grid()],
+        kaps,
+        eps_max,
+        1e-6 * np.ones(n),
+        progress=progress,
     )
     if r is None:
         raise KinkNotReached(f"no kink below a surface strain of {eps_max}")

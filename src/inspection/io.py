@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from inspection.volume import AxisTransform
+
 __all__ = ["read_image", "read_sequence", "read_volume", "sequence_files", "write_vti"]
 
 Crop = tuple[slice, slice]
@@ -133,6 +135,7 @@ def read_sequence(
     files: str | Path | Sequence[str | Path],
     crop: Crop | None = None,
     progress: Progress | None = None,
+    transform: AxisTransform | None = None,
 ) -> np.ndarray:
     """Read a sequence of slices, one file per slice, into a volume.
 
@@ -150,6 +153,10 @@ def read_sequence(
     progress
         Called as ``progress(done, total)`` after each slice. An exception raised in it
         stops the reading and propagates, which is how a caller cancels.
+    transform
+        Axis swaps and flips (:class:`inspection.volume.AxisTransform`) applied while
+        reading: each slice is written straight into its place, so the result equals
+        ``transform.apply(volume)`` without a second copy in memory.
 
     Returns
     -------
@@ -172,8 +179,9 @@ def read_sequence(
 
     first, colour = _read_2d(Path(paths[0]))
     first = first[crop] if crop is not None else first
-    vol = np.empty((len(paths), *first.shape), dtype=first.dtype)
-    vol[0] = first
+    transform = transform or AxisTransform()
+    vol = np.empty(transform.shape((len(paths), *first.shape)), dtype=first.dtype)
+    transform.place(vol, 0, first)
     n_colour = int(colour)
     total = len(paths)
     if progress is not None:
@@ -186,7 +194,7 @@ def read_sequence(
                 f"{p}: {arr.dtype} {arr.shape} differs from the first slice "
                 f"({first.dtype} {first.shape})"
             )
-        vol[i] = arr
+        transform.place(vol, i, arr)
         n_colour += colour
         if progress is not None:
             progress(i + 1, total)
@@ -200,6 +208,7 @@ def read_volume(
     slices: tuple[int, int] | None = None,
     crop: Crop | None = None,
     progress: Progress | None = None,
+    transform: AxisTransform | None = None,
 ) -> np.ndarray:
     """Read a multi-page TIFF stack (one page per slice).
 
@@ -216,6 +225,8 @@ def read_volume(
     progress
         Called as ``progress(done, total)`` after each page; an exception raised in it
         stops the reading and propagates.
+    transform
+        Axis swaps and flips applied while reading, as in :func:`read_sequence`.
 
     Returns
     -------
@@ -230,15 +241,17 @@ def read_volume(
         start, stop = (0, len(pages)) if slices is None else slices
         if not 0 <= start < stop <= len(pages):
             raise ValueError(f"slices {slices} outside 0..{len(pages)}")
-        out, n_colour = None, 0
+        transform = transform or AxisTransform()
+        out, first, n_colour = None, None, 0
         for k, i in enumerate(range(start, stop)):
             arr, colour = _to_gray(pages[i].asarray())
             arr = arr[crop] if crop is not None else arr
             if out is None:
-                out = np.empty((stop - start, *arr.shape), dtype=arr.dtype)
-            elif arr.shape != out.shape[1:]:
-                raise ValueError(f"{path}: page {i} has shape {arr.shape}, not {out.shape[1:]}")
-            out[k] = arr
+                first = arr.shape
+                out = np.empty(transform.shape((stop - start, *first)), dtype=arr.dtype)
+            elif arr.shape != first:
+                raise ValueError(f"{path}: page {i} has shape {arr.shape}, not {first}")
+            transform.place(out, k, arr)
             n_colour += colour
             if progress is not None:
                 progress(k + 1, stop - start)

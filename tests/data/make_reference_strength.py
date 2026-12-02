@@ -25,7 +25,7 @@ CASES = [
     ("T800SC/DT120", 1.0, 1.0),
 ]
 # STG's own default stops at 100 MPa, which is too low for IM7/8552 (its curves at
-# 0.1-1.0 deg do not recover); the tests pass the same values to strength.Settings.
+# 0.1-1.0 deg do not recover); the tests pass the same values to compressive_strength.Settings.
 STG_SETTINGS = dict(maximum_shear_stress=200.0, shear_stress_step_size=0.1)
 out = {"settings": np.array([200.0, 0.1])}
 for i, (name, mean, std) in enumerate(CASES):

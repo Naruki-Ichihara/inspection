@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings  # noqa: E402
 
 from inspection.gui import import_dialog as imp  # noqa: E402
 from inspection.gui.import_dialog import ImportDialog, ImportSettings, probe  # noqa: E402
+from inspection.gui.worker import ReadWorker  # noqa: E402
 
 RNG = np.random.default_rng(0)
 
@@ -104,7 +105,7 @@ def test_reader_stops_between_slices(qtbot, sequence):
     st = ImportSettings(
         probe("sequence", sequence), z=(0, 12), y=(0, 20), x=(0, 30), spacing=(1.0, 1.0, 1.0)
     )
-    reader = imp._Reader(st)
+    reader = ReadWorker(st.read, st.nbytes)
     seen = []
     reader.progressed.connect(lambda d, n: (seen.append(d), setattr(reader, "stop", d == 3)))
     with qtbot.waitSignal(reader.cancelled, timeout=5000):

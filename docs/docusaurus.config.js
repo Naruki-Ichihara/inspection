@@ -97,7 +97,7 @@ const config = {
               {label: 'Elastic properties', to: '/guides/elastic'},
               {label: 'Materials', to: '/guides/materials'},
               {label: 'Shear law', to: '/guides/shear-law'},
-              {label: 'Compressive strength', to: '/guides/strength'},
+              {label: 'Compressive strength', to: '/guides/compressive-strength'},
               {label: 'Kink initiation', to: '/guides/kinking'},
             ],
           },

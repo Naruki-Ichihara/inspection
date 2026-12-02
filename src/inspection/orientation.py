@@ -30,13 +30,18 @@ Examples
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 import numba
 import numpy as np
 
 __all__ = [
+    "OUTPUTS",
     "FiberDirection",
+    "OrientationMaps",
+    "analyze",
     "angle_to",
     "anisotropy",
     "fiber_direction",
@@ -322,3 +327,248 @@ def _orientation_tensor_sum(v):  # pragma: no cover
     t[1, 0], t[1, 1], t[1, 2] = s[1], s[3], s[4]
     t[2, 0], t[2, 1], t[2, 2] = s[2], s[4], s[5]
     return t / n
+
+
+# --- region analysis, bounded memory -----------------------------------------------------
+
+OUTPUTS = ("theta", "phi", "tilt_x", "tilt_y", "angle", "anisotropy")
+"""Maps :func:`analyze` can produce: :func:`polar_azimuth` (``theta``, ``phi``),
+:func:`projected_tilts` (``tilt_x``, ``tilt_y``), :func:`angle_to` the reference
+(``angle``) and :func:`anisotropy`."""
+
+_EIGEN_LOCK = threading.Lock()
+_BYTES_PER_VOXEL = 100  # working memory: block, gradients, tensor (and its copy), eigen data
+
+
+def _block_sizes(shape, halo: int, chunk_size: int | None, budget: float) -> tuple[int, ...]:
+    """Block edge per axis so a block with its halo works within ``budget`` bytes.
+
+    With ``chunk_size``: slabs of that many slices, whole along ``y`` and ``x``.
+    Otherwise cubes, as large as the budget allows (at least 16 voxels inside the halo),
+    never larger than the region.
+    """
+    if chunk_size is not None:
+        return (max(1, int(chunk_size)), shape[1], shape[2])
+    edge = int((budget / _BYTES_PER_VOXEL) ** (1.0 / 3.0)) - 2 * halo
+    edge = max(16, edge)
+    return tuple(min(edge, n) for n in shape)
+
+
+def block_memory(sigma: float, budget: float = 1e9) -> float:
+    """Working memory of one block of :func:`analyze`, in bytes (halo included)."""
+    from inspection.structure_tensor import _halo
+
+    halo = _halo(sigma)
+    edge = max(16, int((budget / _BYTES_PER_VOXEL) ** (1.0 / 3.0)) - 2 * halo)
+    return (edge + 2 * halo) ** 3 * _BYTES_PER_VOXEL
+
+
+@dataclass(frozen=True)
+class OrientationMaps:
+    """Result of :func:`analyze`: maps over a region's bounding box."""
+
+    bounds: tuple[slice, slice, slice]
+    """The bounding box within the volume, ``(z, y, x)`` slices."""
+    maps: dict[str, np.ndarray]
+    """``float32`` maps of the bounding box's shape; NaN outside the region."""
+    mask: np.ndarray
+    """Boolean mask of the region over the bounding box."""
+    mean_direction: np.ndarray
+    """Mean fibre direction of the region, ``[z, y, x]`` (see :func:`mean_direction`)."""
+    reference: np.ndarray | None
+    """Reference direction of the ``angle`` map, ``[z, y, x]``, if it was computed."""
+    sigma: float
+    """Integration scale used, in voxels."""
+
+    def statistics(self) -> dict[str, dict[str, float]]:
+        """Per map: ``count``, ``mean``, ``std``, ``p5``, ``p50``, ``p95`` over the region.
+
+        ``phi`` is an angle on a circle: its mean and spread are only meaningful when the
+        azimuths do not straddle the +180/-180 degree cut.
+        """
+        out = {}
+        for name, values in self.maps.items():
+            v = values[np.isfinite(values)].astype(np.float64)
+            if v.size == 0:
+                out[name] = dict.fromkeys(("mean", "std", "p5", "p50", "p95"), np.nan)
+                out[name]["count"] = 0
+                continue
+            p5, p50, p95 = np.percentile(v, [5, 50, 95])
+            out[name] = {
+                "count": int(v.size),
+                "mean": float(v.mean()),
+                "std": float(v.std()),
+                "p5": float(p5),
+                "p50": float(p50),
+                "p95": float(p95),
+            }
+        return out
+
+
+def analyze(
+    volume: np.ndarray,
+    sigma: float,
+    roi=None,
+    outputs=("theta", "phi"),
+    reference="mean",
+    mode: str = "nearest",
+    chunk_size: int | None = None,
+    memory_budget: float = 1e9,
+    workers: int = 1,
+    progress=None,
+) -> OrientationMaps:
+    """Orientation maps of a region, computed slab by slab.
+
+    The region's bounding box is cut into blocks, each padded on every side by the reach
+    of the filters (taken from the volume beyond the region where it exists), so the maps
+    equal those of the whole volume cropped to the region. Blocks are cubes sized to the
+    memory budget (or, with ``chunk_size``, slabs along ``z``); blocks outside the region
+    are skipped. Only the requested maps are kept: 4 bytes per voxel each.
+
+    Parameters
+    ----------
+    volume
+        Grayscale volume ``(z, y, x)``.
+    sigma
+        Integration scale in voxels, as in
+        :func:`inspection.structure_tensor.structure_tensor`.
+    roi
+        A region of :mod:`inspection.roi`; ``None`` for the whole volume.
+    outputs
+        Names from :data:`OUTPUTS`.
+    reference
+        For the ``angle`` map: ``"mean"`` (the region's mean direction) or a direction
+        ``[z, y, x]``.
+    mode
+        Boundary handling at the volume faces.
+    chunk_size
+        ``None``: cubic blocks sized to ``memory_budget``. A number: slabs of that many
+        slices along ``z``, whole along ``y`` and ``x``.
+    memory_budget
+        Working memory of one block, in bytes, halo included, when ``chunk_size`` is
+        ``None``.
+    workers
+        Blocks computed at the same time (threads). The working memory is ``workers``
+        blocks; the result does not depend on it.
+    progress
+        Called as ``progress(done, total)`` after each block; an exception raised in it
+        stops the computation and propagates.
+
+    Returns
+    -------
+    OrientationMaps
+
+    Raises
+    ------
+    ValueError
+        If an output name or the reference is invalid, or the region holds no voxel.
+    """
+    from inspection.structure_tensor import _halo, structure_tensor
+
+    volume = np.asarray(volume)
+    if volume.ndim != 3:
+        raise ValueError(f"volume must be 3D (z, y, x), got shape {volume.shape}")
+    outputs = tuple(dict.fromkeys(outputs))
+    unknown = set(outputs) - set(OUTPUTS)
+    if unknown:
+        raise ValueError(f"unknown outputs {sorted(unknown)}; choose from {OUTPUTS}")
+    if isinstance(reference, str) and reference != "mean":
+        raise ValueError(f"reference must be 'mean' or a direction, got {reference!r}")
+    if roi is None:
+        bounds = tuple(slice(0, n) for n in volume.shape)
+        mask = np.broadcast_to(np.ones((1, 1, 1), bool), volume.shape)
+    else:
+        bounds = roi.bounds(volume.shape)
+        mask = roi.mask(volume.shape)
+    shape = tuple(b.stop - b.start for b in bounds)
+    if min(shape) == 0 or not mask.any():
+        raise ValueError("the region holds no voxel")
+
+    halo = _halo(sigma)
+    sizes = _block_sizes(shape, halo, chunk_size, memory_budget)
+
+    # the angle to the mean needs the mean first: keep theta and phi to rebuild vectors
+    angle_to_mean = "angle" in outputs and isinstance(reference, str)
+    kept = set(outputs)
+    if angle_to_mean:
+        kept = (kept - {"angle"}) | {"theta", "phi"}
+    ref = None
+    if "angle" in outputs and not angle_to_mean:
+        ref = np.asarray(reference, dtype=float)
+    maps = {name: np.full(shape, np.nan, dtype=np.float32) for name in kept}
+    tensor_sum = np.zeros((3, 3))
+
+    origin = tuple(b.start for b in bounds)
+    blocks = [
+        (z, y, x)
+        for z in range(0, shape[0], sizes[0])
+        for y in range(0, shape[1], sizes[1])
+        for x in range(0, shape[2], sizes[2])
+    ]
+    stop = threading.Event()
+
+    def block(corner: tuple[int, int, int]) -> np.ndarray:
+        """Fill the maps for one block; returns its sum of v v^T over the region."""
+        if stop.is_set():
+            return np.zeros((3, 3))
+        inner = [slice(c, min(c + s, n)) for c, s, n in zip(corner, sizes, shape, strict=True)]
+        if not mask[tuple(inner)].any():  # outside the region: nothing to compute
+            return np.zeros((3, 3))
+        read, crop = [], [slice(None)]
+        for a, sl in enumerate(inner):
+            lo, hi = origin[a] + sl.start, origin[a] + sl.stop
+            rlo, rhi = max(lo - halo, 0), min(hi + halo, volume.shape[a])
+            read.append(slice(rlo, rhi))
+            crop.append(slice(lo - rlo, hi - rlo))
+        tensor = structure_tensor(volume[tuple(read)], sigma, mode=mode)
+        with _EIGEN_LOCK:  # numba's parallel kernel: one caller at a time
+            d = fiber_direction(np.ascontiguousarray(tensor[tuple(crop)]))
+        del tensor
+        m = np.asarray(mask[tuple(inner)])
+        values = {}
+        if {"theta", "phi"} & kept:
+            values["theta"], values["phi"] = polar_azimuth(d.vector)
+        if {"tilt_x", "tilt_y"} & kept:
+            values["tilt_x"], values["tilt_y"] = projected_tilts(d.vector)
+        if "anisotropy" in kept:
+            values["anisotropy"] = anisotropy(d.eigenvalues)
+        if "angle" in kept:
+            values["angle"] = angle_to(d.vector, ref)
+        for name in kept:
+            maps[name][tuple(inner)] = np.where(m, values[name], np.nan)
+        v = d.vector[:, m].astype(np.float64)
+        return v @ v.T
+
+    total = len(blocks)
+    if workers <= 1:
+        for done, corner in enumerate(blocks, start=1):
+            tensor_sum += block(corner)
+            if progress is not None:
+                progress(done, total)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(block, corner) for corner in blocks]
+            try:
+                for done, future in enumerate(as_completed(futures), start=1):
+                    tensor_sum += future.result()
+                    if progress is not None:
+                        progress(done, total)
+            except BaseException:
+                stop.set()  # blocks not started yet return at once
+                for f in futures:
+                    f.cancel()
+                raise
+
+    w, e = np.linalg.eigh(tensor_sum)
+    mean = e[:, np.argmax(w)]
+    mean = mean if mean[0] >= 0 else -mean
+    if angle_to_mean:
+        ref = mean
+        theta, phi = np.radians(maps["theta"]), np.radians(maps["phi"])
+        s = np.sin(theta)
+        dot = ref[0] * np.cos(theta) + ref[1] * s * np.sin(phi) + ref[2] * s * np.cos(phi)
+        maps["angle"] = np.degrees(np.arccos(np.clip(np.abs(dot), 0.0, 1.0))).astype(np.float32)
+    elif ref is not None:
+        ref = ref / np.linalg.norm(ref)
+    maps = {name: maps[name] for name in outputs}
+    return OrientationMaps(bounds, maps, mask, mean, ref, float(sigma))

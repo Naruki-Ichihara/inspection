@@ -14,12 +14,22 @@ from __future__ import annotations
 
 import numpy as np
 import pyvista as pv
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 from pyvistaqt import QtInteractor
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from vtkmodules.vtkCommonDataModel import vtkImageData
-from vtkmodules.vtkRenderingCore import vtkImageProperty, vtkImageSlice, vtkImageSliceMapper
+from vtkmodules.vtkRenderingCore import (
+    vtkActor,
+    vtkImageProperty,
+    vtkImageSlice,
+    vtkImageSliceMapper,
+    vtkPolyDataMapper,
+)
 
+from inspection.gui.fonts import use_font
+from inspection.gui.results import SliceStacks
+from inspection.gui.roi_overlay import polydata
 from inspection.gui.state import ViewerState
 
 __all__ = ["Viewer3D"]
@@ -57,7 +67,13 @@ class Viewer3D(QWidget):
         self.state = state
         self.plotter = QtInteractor(self, off_screen=off_screen, auto_update=False)
         self.plotter.set_background(_BACKGROUND)
-        self.plotter.add_axes(xlabel="x", ylabel="y", zlabel="z", line_width=3)
+        axes = self.plotter.add_axes(xlabel="x", ylabel="y", zlabel="z", line_width=3)
+        for caption in (
+            axes.GetXAxisCaptionActor2D(),
+            axes.GetYAxisCaptionActor2D(),
+            axes.GetZAxisCaptionActor2D(),
+        ):
+            use_font(caption.GetCaptionTextProperty())
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.plotter.interactor)
@@ -77,17 +93,17 @@ class Viewer3D(QWidget):
             actor.SetMapper(mapper)
             actor.SetProperty(self.property)
             actor.SetVisibility(False)
-            self.plotter.renderer.AddViewProp(actor)
             self.mappers.append(mapper)
             self.slices.append(actor)
+        self.stacks = SliceStacks(self.plotter.renderer, dict(enumerate(self.slices)))
 
     # --- building the scene -----------------------------------------------------------
 
     def reload(self) -> None:
         """Rebuild the scene for the state's current volume and reset the camera."""
         self.plotter.remove_actor("outline")
+        self._release()
         if self.state.volume is None:
-            self._image = self._flat = None
             for actor in self.slices:
                 actor.SetVisibility(False)
             self.plotter.render()
@@ -103,6 +119,24 @@ class Viewer3D(QWidget):
         self.update_window(render=False)
         self.update_visibility(render=False)
         self.reset_camera()
+
+    @property
+    def image(self) -> vtkImageData | None:
+        """The volume as VTK image data (shared memory), for other views to draw from."""
+        return self._image
+
+    def _release(self) -> None:
+        """Let go of the volume shown.
+
+        The VTK array wrapping the volume holds a reference to it, and VTK keeps the image
+        alive through the mappers' pipeline; empty the image's point data and disconnect
+        the mappers, or a released volume would stay in memory.
+        """
+        for mapper in self.mappers:
+            mapper.RemoveAllInputs()
+        if self._image is not None:
+            self._image.GetPointData().Initialize()
+        self._image = self._flat = None
 
     def reset_camera(self) -> None:
         """Oblique view of the whole volume, ``y`` down the screen."""
@@ -126,7 +160,19 @@ class Viewer3D(QWidget):
         if self._image is None:
             return
         self.mappers[axis].SetSliceNumber(self.state.slices[axis])
+        self._update_overlays()
         self.plotter.render()
+
+    def set_overlays(self, images) -> None:
+        """Layer result maps (:class:`MapImage`) over the slices."""
+        self.stacks.set_overlays(images)
+        self._update_overlays()
+        self.plotter.render()
+
+    def _update_overlays(self) -> None:
+        has = self._image is not None
+        visible = {a: has and v for a, v in enumerate(self.state.visible)}
+        self.stacks.update(self.state.slices, visible)
 
     def update_window(self, render: bool = True) -> None:
         """Apply the state's display window to all slices."""
@@ -140,8 +186,30 @@ class Viewer3D(QWidget):
         has = self._image is not None
         for actor, shown in zip(self.slices, self.state.visible, strict=True):
             actor.SetVisibility(has and shown)
+        self._update_overlays()
         if render:
             self.plotter.render()
+
+    def set_rois(self, outlines: list[tuple[list, str, float]]) -> None:
+        """Draw region outlines: ``(polylines in world coordinates, colour, line width)``."""
+        for actor in getattr(self, "_roi_actors", []):
+            self.plotter.renderer.RemoveActor(actor)
+        self._roi_actors = []
+        for polylines, colour, width in outlines:
+            if not polylines:
+                continue
+            mapper = vtkPolyDataMapper()
+            mapper.SetInputData(polydata(polylines))
+            actor = vtkActor()
+            actor.SetMapper(mapper)
+            prop = actor.GetProperty()
+            prop.SetColor(QColor(colour).getRgbF()[:3])
+            prop.SetLineWidth(width)
+            prop.LightingOff()
+            actor.PickableOff()
+            self.plotter.renderer.AddActor(actor)
+            self._roi_actors.append(actor)
+        self.plotter.render()
 
     def close(self) -> bool:
         self.plotter.close()

@@ -46,6 +46,7 @@ gui = [
     "PySide6",
     "pyvista",
     "pyvistaqt",
+    "matplotlib",
 ]
 
 [project.scripts]

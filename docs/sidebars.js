@@ -19,7 +19,7 @@ const sidebars = {
         'guides/elastic',
         'guides/materials',
         'guides/shear-law',
-        'guides/strength',
+        'guides/compressive-strength',
         'guides/kinking',
       ],
     },

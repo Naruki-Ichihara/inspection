@@ -1,8 +1,11 @@
 """Material presets.
 
-Each material is one YAML file in ``inspection/assets/materials``. A file holds exactly the
-properties the mechanical models need, each with its unit and provenance; the loaded
-:class:`Material` carries the values only.
+Each material is one YAML file: the bundled ones in ``inspection/assets/materials``, the
+user's own in :func:`user_dir` (``~/.inspection/materials``, or
+``$INSPECTION_HOME/materials``). A user material with the name of a bundled one takes its
+place; the bundled files are never written. A file holds exactly the properties the
+mechanical models need, each with its unit, provenance and source; the loaded
+:class:`Material` carries the values only, and :func:`entries` the whole file.
 
 Units of the loaded values: stress and stiffness in MPa, length in mm, the rest
 dimensionless. The YAML may state lengths in µm; they are converted on loading.
@@ -22,13 +25,32 @@ Examples
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+import os
+import re
+import warnings
+from dataclasses import dataclass, fields
 from functools import cache
 from importlib.resources import files
+from pathlib import Path
 
 import yaml
 
-__all__ = ["Fiber", "Material", "Matrix", "Ply", "ShearLaw", "list_materials", "load"]
+__all__ = [
+    "Fiber",
+    "Material",
+    "Matrix",
+    "Ply",
+    "SCHEMA",
+    "ShearLaw",
+    "delete_user",
+    "entries",
+    "is_user",
+    "list_materials",
+    "load",
+    "save_user",
+    "user_dir",
+]
 
 #: Divisor taking a value in the given unit to the unit of the loaded object.
 _TO_OBJECT_UNIT = {"MPa": 1.0, "-": 1.0, "mm": 1.0, "µm": 1000.0}
@@ -124,6 +146,20 @@ def _parse(text: str, origin: str) -> Material:
     return Material(name=data["name"], description=data.get("description", ""), **groups)
 
 
+#: The properties every material file holds: ``{group: {property: allowed units}}``.
+SCHEMA = {
+    group: {
+        f.name: (
+            ("µm", "mm")
+            if f.name == "diameter"
+            else (("-",) if f.name in ("nu12", "nu23", "Vf", "K", "n", "nu_m") else ("MPa",))
+        )
+        for f in fields(cls)
+    }
+    for group, cls in _GROUPS.items()
+}
+
+
 @cache
 def _presets() -> dict[str, Material]:
     out = {}
@@ -136,13 +172,49 @@ def _presets() -> dict[str, Material]:
     return out
 
 
+@cache
+def _preset_files() -> dict[str, str]:
+    out = {}
+    for path in files("inspection").joinpath("assets/materials").iterdir():
+        if path.name.endswith(".yml"):
+            text = path.read_text(encoding="utf-8")
+            out[yaml.safe_load(text)["name"]] = text
+    return out
+
+
+def user_dir() -> Path:
+    """Folder of the user's material files (not created here)."""
+    home = os.environ.get("INSPECTION_HOME")
+    return (Path(home) if home else Path.home() / ".inspection") / "materials"
+
+
+def _user_files() -> dict[str, Path]:
+    """The user's material files by material name; unreadable files are skipped."""
+    out = {}
+    folder = user_dir()
+    if not folder.is_dir():
+        return out
+    for path in sorted(folder.glob("*.yml")):
+        try:
+            _parse(path.read_text(encoding="utf-8"), path.name)
+            out[yaml.safe_load(path.read_text(encoding="utf-8"))["name"]] = path
+        except Exception as exc:  # a broken user file must not hide the others
+            warnings.warn(f"{path}: skipped, {exc}", stacklevel=2)
+    return out
+
+
 def list_materials() -> list[str]:
-    """Names of the bundled materials, sorted."""
-    return sorted(_presets())
+    """Names of the bundled and user materials, sorted."""
+    return sorted(set(_presets()) | set(_user_files()))
+
+
+def is_user(name: str) -> bool:
+    """Whether ``name`` is the user's material (one that can be edited or deleted)."""
+    return name in _user_files()
 
 
 def load(name: str) -> Material:
-    """Load a bundled material by name.
+    """Load a material by name (the user's first, then the bundled ones).
 
     Parameters
     ----------
@@ -157,9 +229,94 @@ def load(name: str) -> Material:
     Raises
     ------
     KeyError
-        If no bundled material has that name.
+        If no material has that name.
     """
+    user = _user_files()
+    if name in user:
+        return _parse(user[name].read_text(encoding="utf-8"), user[name].name)
     presets = _presets()
     if name not in presets:
-        raise KeyError(f"unknown material {name!r}; available: {sorted(presets)}")
+        raise KeyError(f"unknown material {name!r}; available: {list_materials()}")
     return presets[name]
+
+
+def entries(name: str) -> dict:
+    """The material file as data: ``name``, ``description`` and, per group, every property
+    as ``{value, unit, provenance, source}`` (values in the file's units)."""
+    user = _user_files()
+    if name in user:
+        return yaml.safe_load(user[name].read_text(encoding="utf-8"))
+    texts = _preset_files()
+    if name not in texts:
+        raise KeyError(f"unknown material {name!r}")
+    return yaml.safe_load(texts[name])
+
+
+def _check(data: dict) -> None:
+    if not str(data.get("name", "")).strip():
+        raise ValueError("the material needs a name")
+    for group, props in SCHEMA.items():
+        given = data.get(group) or {}
+        missing = [p for p in props if p not in given]
+        extra = [p for p in given if p not in props]
+        if missing or extra:
+            raise ValueError(f"{group}: missing {missing}, unknown {extra}")
+        for prop, units in props.items():
+            entry = given[prop]
+            value = entry.get("value")
+            if value is None or not math.isfinite(float(value)):
+                raise ValueError(f"{group}.{prop}: a value is required")
+            if entry.get("unit") not in units:
+                raise ValueError(f"{group}.{prop}: unit must be one of {units}")
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "material"
+
+
+def save_user(data: dict) -> Path:
+    """Write a user material file and return its path.
+
+    ``data`` is as :func:`entries` returns it. Every property must have a finite value
+    and an allowed unit (:data:`SCHEMA`); a material with a missing value is not written.
+    Saving under the name of a bundled material makes the user copy take its place.
+
+    Raises
+    ------
+    ValueError
+        If a property is missing, has no value or an unknown unit.
+    """
+    _check(data)
+    _parse(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), "check")
+    folder = user_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    existing = _user_files().get(data["name"])
+    path = existing or folder / f"{_slug(data['name'])}.yml"
+    lines = [
+        "# User material, written by inspection. Stress and stiffness in MPa.",
+        f"name: {yaml.safe_dump(str(data['name']), allow_unicode=True).splitlines()[0]}",
+        "description: "
+        + yaml.safe_dump(str(data.get("description", "")), allow_unicode=True).splitlines()[0],
+    ]
+    for group, props in SCHEMA.items():
+        lines += ["", f"{group}:"]
+        for prop in props:
+            e = data[group][prop]
+            row = {
+                "value": float(e["value"]),
+                "unit": e["unit"],
+                "provenance": e.get("provenance") or "user",
+                "source": e.get("source") or "",
+            }
+            flow = yaml.safe_dump(row, allow_unicode=True, default_flow_style=True, width=1000)
+            lines.append(f"  {prop}: {flow.strip()}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def delete_user(name: str) -> None:
+    """Delete the user material ``name`` (a bundled one of that name shows again)."""
+    user = _user_files()
+    if name not in user:
+        raise KeyError(f"{name!r} is not a user material")
+    user[name].unlink()

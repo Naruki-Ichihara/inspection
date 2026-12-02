@@ -232,8 +232,12 @@ def bending_neutral_axis(z, dx, kap, ker: BendingKernel, zn0, g0, iters=14):
     return z1, st["last"]
 
 
-def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None):
+def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None, progress=None):
     """Curvature march over all mode lengths at once; stop at the first to go unstable.
+
+    ``progress(done, total)`` is called after each curvature step (``total`` the steps up
+    to ``max_eps``; the march usually stops well before); an exception raised in it stops
+    the march and propagates.
 
     The specimen fails at the lowest load at which ANY mode is unstable; w* is the argmin
     at the crossing. A width whose base state fails to solve has reached its own limit
@@ -272,8 +276,10 @@ def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None):
 
     prev = None
     state0 = ([base.copy() for _ in kernels], [0.5 * z[-1] for _ in kernels])
-    for kap in kappas:
+    for step, kap in enumerate(kappas, start=1):
         ok, lam, st = advance(kap, prev[1] if prev else state0)
+        if progress is not None:
+            progress(step, len(kappas))
         if (not ok) or lam <= 0.0:
             if prev is None:
                 return None

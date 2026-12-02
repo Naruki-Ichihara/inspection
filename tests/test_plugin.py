@@ -11,9 +11,13 @@ def test_plugin_imports():
 
 
 def test_core_does_not_import_plugin():
-    """The core package must stay usable without the plugin dependencies."""
+    """The core package must stay usable without the plugin dependencies.
+
+    The GUI is a front end to both and may import the plugin.
+    """
     for path in SRC.rglob("*.py"):
-        if "plugin" in path.relative_to(SRC).parts:
+        parts = path.relative_to(SRC).parts
+        if "plugin" in parts or parts[0] == "gui":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names = []

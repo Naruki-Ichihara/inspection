@@ -60,6 +60,7 @@ def structure_tensor(
     mode: str = "nearest",
     chunk_size: int | None = None,
     workers: int = 1,
+    progress=None,
 ) -> np.ndarray:
     """Structure tensor of a 3D volume.
 
@@ -80,6 +81,9 @@ def structure_tensor(
         Slabs bound the working memory; the result is the same either way.
     workers
         Slabs processed concurrently (threads).
+    progress
+        Called as ``progress(done, total)`` after each slab (once for a single block). An
+        exception raised in it stops the computation and propagates.
 
     Returns
     -------
@@ -97,7 +101,10 @@ def structure_tensor(
     vol = volume.astype(np.float32, copy=False)
     n = vol.shape[0]
     if chunk_size is None or chunk_size >= n:
-        return _tensor_of(vol, sigma, mode)
+        out = _tensor_of(vol, sigma, mode)
+        if progress is not None:
+            progress(1, 1)
+        return out
 
     halo = _halo(sigma)
     out = np.empty((6, *vol.shape), dtype=np.float32)
@@ -109,10 +116,15 @@ def structure_tensor(
         out[:, z0:z1] = _tensor_of(vol[lo:hi], sigma, mode)[:, z0 - lo : z1 - lo]
 
     logger.info("structure tensor: %s, sigma %g, %d slab(s)", vol.shape, sigma, len(starts))
+    total = len(starts)
     if workers <= 1:
-        for z0 in starts:
+        for done, z0 in enumerate(starts, start=1):
             run(z0)
+            if progress is not None:
+                progress(done, total)
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(run, starts))
+            for done, _ in enumerate(pool.map(run, starts), start=1):
+                if progress is not None:
+                    progress(done, total)
     return out

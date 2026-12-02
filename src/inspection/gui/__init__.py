@@ -35,6 +35,13 @@ def _application():
         app = QApplication(sys.argv[:1])
         app.setApplicationName("inspection")
         app.setStyle("Fusion")
+        from PySide6.QtGui import QFont
+
+        from inspection.gui.fonts import FAMILY
+
+        font = QFont(app.font())
+        font.setFamilies([FAMILY, "Liberation Sans", "Arimo", "Helvetica"])
+        app.setFont(font)
     return app, created
 
 

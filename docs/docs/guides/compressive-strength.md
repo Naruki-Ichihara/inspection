@@ -7,17 +7,17 @@ sidebar_position: 4
 
 ```python
 from inspection.orientation import angle_to, fiber_direction, mean_direction
-from inspection.plugin.composites import material, strength
+from inspection.plugin.composites import compressive_strength, material
 
 m = material.load("IM7/8552")
 
 # measured: the angle of each voxel to the mean fibre direction
 d = fiber_direction(st)
 angles = angle_to(d.vector, mean_direction(d.vector))
-r = strength.from_angles(m, angles, mask=None)
+r = compressive_strength.from_angles(m, angles, mask=None)
 
 # assumed: a Gaussian misalignment
-r = strength.from_gaussian(m, mean=1.5, std=0.8)
+r = compressive_strength.from_gaussian(m, mean=1.5, std=0.8)
 
 r.strength, r.ultimate_strain        # negative: tension positive
 r.stress, r.strain                   # the summed stress-strain curve

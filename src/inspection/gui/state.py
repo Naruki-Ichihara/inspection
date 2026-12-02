@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from inspection.roi import Roi
+
 __all__ = ["AXES", "ViewerState", "auto_window"]
 
 AXES = ("z", "y", "x")
@@ -62,6 +64,25 @@ class ViewerState:
     """Index of the slice normal to each axis, in order ``(z, y, x)``."""
     visible: list[bool] = field(default_factory=lambda: [True, True, True])
     """Whether each slice is drawn, in order ``(z, y, x)``."""
+    rois: list[Roi] = field(default_factory=list)
+    """Regions of interest, in voxel coordinates of the volume shown."""
+    roi_visible: list[bool] = field(default_factory=list)
+    """Whether each region is drawn."""
+    selected_roi: int | None = None
+    """Index of the region being edited."""
+    roi_colors: list[str] = field(default_factory=list)
+    """Colour of each region, ``"#rrggbb"``."""
+    results: list = field(default_factory=list)
+    """Analysis runs (:class:`inspection.gui.results.ResultLayer`), drawn in list order."""
+
+    def clear_rois(self) -> None:
+        """Forget every region (they are in voxels of the volume they were drawn on)."""
+        self.rois, self.roi_visible, self.roi_colors = [], [], []
+        self.selected_roi = None
+
+    def clear_results(self) -> None:
+        """Forget every analysis result (their maps are in voxels of the volume shown)."""
+        self.results = []
 
     @property
     def shape(self) -> tuple[int, int, int] | None:

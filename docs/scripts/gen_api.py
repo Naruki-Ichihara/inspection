@@ -33,7 +33,7 @@ MODULES = [
     ("inspection.plugin.composites.shear", "composites.shear"),
     ("inspection.plugin.composites.shear_fit", "composites.shear_fit"),
     ("inspection.plugin.composites.micromechanics", "composites.micromechanics"),
-    ("inspection.plugin.composites.strength", "composites.strength"),
+    ("inspection.plugin.composites.compressive_strength", "composites.compressive_strength"),
     ("inspection.plugin.composites.gkm", "composites.gkm"),
     ("inspection.plugin.composites.nsm", "composites.nsm"),
 ]

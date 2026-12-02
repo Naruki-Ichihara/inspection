@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -40,6 +40,8 @@ from PySide6.QtWidgets import (
 
 from inspection import io
 from inspection.gui.state import auto_window
+from inspection.gui.worker import ReadWorker, start_read
+from inspection.volume import AxisTransform
 
 __all__ = ["ImportDialog", "ImportSettings", "SourceInfo", "available_memory", "probe"]
 
@@ -75,11 +77,19 @@ class ImportSettings:
     z: tuple[int, int]
     y: tuple[int, int]
     x: tuple[int, int]
-    spacing: tuple[float, float, float]  # mm, (z, y, x)
+    spacing: tuple[float, float, float]  # mm, (z, y, x) of the source
+    transform: AxisTransform = AxisTransform()  # swaps and flips applied while reading
 
     @property
     def shape(self) -> tuple[int, int, int]:
-        return (self.z[1] - self.z[0], self.y[1] - self.y[0], self.x[1] - self.x[0])
+        """Shape of the volume read, after the transform."""
+        raw = (self.z[1] - self.z[0], self.y[1] - self.y[0], self.x[1] - self.x[0])
+        return self.transform.shape(raw)
+
+    @property
+    def volume_spacing(self) -> tuple[float, float, float]:
+        """Voxel size of the volume read, after the transform."""
+        return self.transform.spacing(self.spacing)
 
     @property
     def nbytes(self) -> int:
@@ -91,8 +101,14 @@ class ImportSettings:
         crop = None if full else crop
         if self.source.kind == "sequence":
             files = list(self.source.files[self.z[0] : self.z[1]])
-            return io.read_sequence(files, crop=crop, progress=progress)
-        return io.read_volume(self.source.files[0], slices=self.z, crop=crop, progress=progress)
+            return io.read_sequence(files, crop=crop, progress=progress, transform=self.transform)
+        return io.read_volume(
+            self.source.files[0],
+            slices=self.z,
+            crop=crop,
+            progress=progress,
+            transform=self.transform,
+        )
 
 
 def probe(kind: str, path: str | Path, pattern: str = "*.tif") -> SourceInfo:
@@ -278,46 +294,6 @@ class CropPreview(QWidget):
         self.update()
 
 
-# --- reading in a worker thread ------------------------------------------------------------
-
-
-class _Cancelled(Exception):
-    pass
-
-
-class _Reader(QObject):
-    progressed = Signal(int, int)
-    done = Signal(object)
-    failed = Signal(str)
-    cancelled = Signal()
-
-    def __init__(self, settings: ImportSettings):
-        super().__init__()
-        self.settings = settings
-        self.stop = False
-
-    def _progress(self, done: int, total: int) -> None:
-        if self.stop:
-            raise _Cancelled
-        self.progressed.emit(done, total)
-
-    def run(self) -> None:
-        try:
-            volume = self.settings.read(progress=self._progress)
-        except _Cancelled:
-            self.cancelled.emit()
-        except MemoryError:
-            self.failed.emit(f"Not enough memory for {_gb(self.settings.nbytes)}.")
-        except Exception as exc:  # report any reading error in the dialog
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
-        else:
-            self.done.emit(volume)
-        finally:
-            # end the worker's event loop from inside it: a quit() queued to the main
-            # thread would arrive only after the main thread has started waiting
-            QThread.currentThread().quit()
-
-
 # --- the dialog ---------------------------------------------------------------------------
 
 
@@ -340,7 +316,8 @@ class ImportDialog(QDialog):
         self.volume: np.ndarray | None = None
         self.spacing: tuple[float, float, float] | None = None
         self._thread: QThread | None = None
-        self._reader: _Reader | None = None
+        self._reader: ReadWorker | None = None
+        self.import_settings: ImportSettings | None = None
 
         # source
         self.kind_sequence = QRadioButton("Folder of slices")
@@ -656,12 +633,9 @@ class ImportDialog(QDialog):
         if self.before_read is not None:
             self.before_read()
         self._set_busy(True)
-        self.progress.setRange(0, settings.shape[0])
+        self.progress.setRange(0, settings.z[1] - settings.z[0])
         self.progress.setValue(0)
-        self._thread = QThread(self)
-        self._reader = _Reader(settings)
-        self._reader.moveToThread(self._thread)
-        self._thread.started.connect(self._reader.run)
+        self._thread, self._reader = start_read(self, settings.read, settings.nbytes)
         self._reader.progressed.connect(self._progressed)
         self._reader.done.connect(self._done)
         self._reader.failed.connect(self._failed)
@@ -688,8 +662,9 @@ class ImportDialog(QDialog):
 
     def _done(self, volume: np.ndarray) -> None:
         self._wait()
+        self.import_settings = self.settings()
         self.volume = volume
-        self.spacing = self.settings().spacing
+        self.spacing = self.import_settings.volume_spacing
         self.accept()
 
     def _failed(self, message: str) -> None:
