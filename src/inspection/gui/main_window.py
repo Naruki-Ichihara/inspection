@@ -10,7 +10,9 @@ import numpy as np
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
+    QFileDialog,
     QGridLayout,
     QLabel,
     QMainWindow,
@@ -24,19 +26,29 @@ import inspection
 from inspection.gui.axes_dialog import AxesDialog
 from inspection.gui.composites_window import CompositesWindow
 from inspection.gui.data_window import DataWindow
+from inspection.gui.export import ExportDialog
 from inspection.gui.import_dialog import ImportDialog, ImportSettings, available_memory
+from inspection.gui.insegt_window import InSegtWindow
+from inspection.gui.mesh_window import MeshWindow
 from inspection.gui.orientation_dialog import OrientationDialog
+from inspection.gui.otsu_window import OtsuWindow
 from inspection.gui.panels.display import DisplayPanel
 from inspection.gui.panels.results import ResultsPanel
-from inspection.gui.panels.roi import RoiPanel
-from inspection.gui.results import MapImage
+from inspection.gui.panels.roi import RoiPanel, roi_color
+from inspection.gui.reconstruct_window import ReconstructWindow
+from inspection.gui.region_window import same_shape
+from inspection.gui.result_io import load_result, save_result
+from inspection.gui.results import MapImage, ObjectLayer, line_polydata
 from inspection.gui.roi_overlay import lines_2d, lines_3d
+from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
+from inspection.gui.scene_io import load_scene, save_scene
 from inspection.gui.settings import AppSettings, SettingsDialog
 from inspection.gui.state import ViewerState, auto_window
+from inspection.gui.ud_fiber_window import UdFiberWindow
 from inspection.gui.view2d import SliceView
 from inspection.gui.view3d import Viewer3D
 from inspection.gui.worker import ReadWorker, start_read
-from inspection.roi import Box, Cylinder, Prism, in_plane_axes
+from inspection.roi import Box, Cylinder, Prism, Roi, in_plane_axes, load_rois, save_rois
 
 __all__ = ["MainWindow", "icon"]
 
@@ -72,6 +84,11 @@ class MainWindow(QMainWindow):
         self._reading: _Reading | None = None
         self.data_window: DataWindow | None = None
         self.composites_window: CompositesWindow | None = None
+        self.insegt_window: InSegtWindow | None = None
+        self.otsu_window: OtsuWindow | None = None
+        self.ud_fiber_window: UdFiberWindow | None = None
+        self.reconstruct_window: ReconstructWindow | None = None
+        self.mesh_window: MeshWindow | None = None
         self.settings = AppSettings.load()
         self.setWindowTitle("inspection")
         self.setWindowIcon(icon())
@@ -124,6 +141,7 @@ class MainWindow(QMainWindow):
         # analysis results, a third tab
         self.results_panel = ResultsPanel(self.state)
         self.results_panel.displayChanged.connect(self._refresh_results)
+        self.results_panel.exportRequested.connect(lambda: self.export_result())
         self.results_dock = QDockWidget("Results", self)
         self.results_dock.setObjectName("results")
         self.results_dock.setWidget(self.results_panel)
@@ -149,11 +167,48 @@ class MainWindow(QMainWindow):
         import_action.setShortcut("Ctrl+I")
         import_action.triggered.connect(self.import_images)
         file_menu.addAction(import_action)
+        import_scene = QAction("Import &scene...", self)
+        import_scene.setShortcut("Ctrl+O")
+        import_scene.setStatusTip(
+            "A whole session saved with Export → Scene: volume, regions, results (.inscene)"
+        )
+        import_scene.triggered.connect(lambda: self.import_scene())
+        file_menu.addAction(import_scene)
+        import_results = QAction("Import &results...", self)
+        import_results.setStatusTip("Results saved with Export → Selected result (.npz)")
+        import_results.triggered.connect(lambda: self.import_results())
+        file_menu.addAction(import_results)
+        import_regions = QAction("Import re&gions...", self)
+        import_regions.setStatusTip("Regions of interest saved with Export → Regions (.json)")
+        import_regions.triggered.connect(lambda: self.import_regions())
+        file_menu.addAction(import_regions)
         file_menu.addSeparator()
         quit_action = QAction("&Quit", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         file_menu.addAction(quit_action)
+
+        export_menu = self.export_menu = self.menuBar().addMenu("E&xport")
+        slices = QAction("&Slices as TIFF...", self)
+        slices.setShortcut("Ctrl+E")
+        slices.setStatusTip("Slices of the volume as TIFF images, with the results shown")
+        slices.triggered.connect(self.export_slices)
+        export_menu.addAction(slices)
+        export_menu.addSeparator()
+        result = QAction("Selected &result...", self)
+        result.setStatusTip("The result selected in the Results panel, to a file (.npz)")
+        result.triggered.connect(lambda: self.export_result())
+        export_menu.addAction(result)
+        regions = QAction("Re&gions...", self)
+        regions.setStatusTip("Every region of interest, to a file (.json)")
+        regions.triggered.connect(lambda: self.export_regions())
+        export_menu.addAction(regions)
+        export_menu.addSeparator()
+        scene = QAction("S&cene...", self)
+        scene.setShortcut("Ctrl+S")
+        scene.setStatusTip("The volume, its display, the regions and every result, in one file")
+        scene.triggered.connect(lambda: self.export_scene())
+        export_menu.addAction(scene)
 
         edit_menu = self.menuBar().addMenu("&Edit")
         axes = QAction("&Axes...", self)
@@ -167,7 +222,7 @@ class MainWindow(QMainWindow):
         settings.triggered.connect(self.edit_settings)
         edit_menu.addAction(settings)
 
-        analysis_menu = self.menuBar().addMenu("&Analysis")
+        analysis_menu = self.analysis_menu = self.menuBar().addMenu("&Analysis")
         roi = QAction("&Regions of interest", self)
         roi.setShortcut("Ctrl+R")
         roi.triggered.connect(self.show_rois)
@@ -183,6 +238,37 @@ class MainWindow(QMainWindow):
         composites.setStatusTip("Materials, elastic properties and compressive strength")
         composites.triggered.connect(self.show_composites)
         analysis_menu.addAction(composites)
+        segmentation = self.segmentation_menu = analysis_menu.addMenu("&Segmentation")
+        otsu = QAction("&Otsu...", self)
+        otsu.setShortcut("Ctrl+Shift+B")
+        otsu.setStatusTip("Otsu threshold of a region, touching objects split by watershed")
+        otsu.triggered.connect(self.show_otsu)
+        segmentation.addAction(otsu)
+        insegt = QAction("&InSegt...", self)
+        insegt.setShortcut("Ctrl+Shift+S")
+        insegt.setStatusTip("Interactive segmentation of a region from a few annotated slices")
+        insegt.triggered.connect(self.show_insegt)
+        segmentation.addAction(insegt)
+        ud_menu = self.ud_menu = analysis_menu.addMenu("&UD fibre tracking")
+        ud = QAction("&Track...", self)
+        ud.setShortcut("Ctrl+Shift+F")
+        ud.setStatusTip(
+            "Continuous fibres along z, tracked and mended from their cross-sections in one run"
+        )
+        ud.triggered.connect(self.show_ud_fibres)
+        ud_menu.addAction(ud)
+        rebuild = QAction("&Reconstruct binarized image...", self)
+        rebuild.setShortcut("Ctrl+Shift+R")
+        rebuild.setStatusTip("A clean 3D image of the fibres from their centre lines and diameter")
+        rebuild.triggered.connect(self.show_reconstruct)
+        ud_menu.addAction(rebuild)
+        fe_mesh = QAction("Generate FE &mesh...", self)
+        fe_mesh.setShortcut("Ctrl+Shift+E")
+        fe_mesh.setStatusTip(
+            "A tetrahedral mesh of fibres and matrix (shared nodes), for FEAX or ParaView"
+        )
+        fe_mesh.triggered.connect(self.show_mesh)
+        ud_menu.addAction(fe_mesh)
 
         data_menu = self.menuBar().addMenu("&Data")
         histograms = QAction("&Histograms...", self)
@@ -259,6 +345,10 @@ class MainWindow(QMainWindow):
         roi_names = [r.name for r in self.state.rois]
         if layer.region in roi_names:
             layer.color = self.state.roi_colors[roi_names.index(layer.region)]
+        self.add_result(layer)
+
+    def add_result(self, layer) -> None:
+        """Add an analysis result to the Results panel and draw it."""
         self.state.results.append(layer)
         self.results_panel.sync(select=len(self.state.results) - 1)
         self.results_dock.show()
@@ -268,39 +358,345 @@ class MainWindow(QMainWindow):
     def _refresh_results(self) -> None:
         """Layer the shown results' maps over the slices of every view."""
         s = self.state
-        images = []
+        images, lines = [], []
         if s.volume is not None:
-            images = [MapImage(r, s.spacing) for r in s.results if r.shown]
+            for r in s.results:
+                if not r.shown:
+                    continue
+                if isinstance(r, ObjectLayer) and r.draw == "lines" and r.lines is not None:
+                    lines.append((line_polydata(r, s.spacing), r.opacity))
+                else:
+                    images.append(MapImage(r, s.spacing))
         self._map_images = images  # keep the shared memory alive while drawn
         self.view3d.set_overlays(images)
+        self.view3d.set_lines(lines)
         for view in self.views2d:
             view.set_overlays(images)
         if self.data_window is not None:
             self.data_window.refresh_results()
         if self.composites_window is not None:
             self.composites_window.refresh_results()
+        if self.ud_fiber_window is not None:
+            self.ud_fiber_window.refresh()
+        if self.reconstruct_window is not None:
+            self.reconstruct_window.refresh()
+        if self.mesh_window is not None:
+            self.mesh_window.refresh()
 
-    def show_composites(self) -> None:
-        """Analysis → Composites: the composites plugin, in its own window."""
+    def composites(self) -> CompositesWindow:
+        """The composites window, created on first use (not shown)."""
         if self.composites_window is None:
             self.composites_window = CompositesWindow(self.state, self)
             frame = self.frameGeometry()
-            self.composites_window.move(frame.left() + 40, frame.top() + 40)
+            self._place(self.composites_window, frame.left() + 40, frame.top() + 40)
         self.composites_window.refresh_results()
+        return self.composites_window
+
+    def show_composites(self) -> None:
+        """Analysis → Composites: the composites plugin, in its own window."""
+        self.composites()
         self.composites_window.show()
         self.composites_window.raise_()
         self.composites_window.activateWindow()
 
-    def show_data(self) -> None:
-        """Data → Histograms: the plot window, beside this one."""
+    def _region_window(self, attr: str, cls):
+        """A segmentation window, created and connected on first use (not shown)."""
+        window = getattr(self, attr)
+        if window is None:
+            window = cls(self.state, self)
+            window.resultReady.connect(self.add_result)
+            self.roi_panel.roisChanged.connect(window.refresh_rois)
+            self.volumeChanged.connect(window.reset)
+            frame = self.frameGeometry()
+            self._place(window, frame.left() + 60, frame.top() + 60)
+            setattr(self, attr, window)
+        window.refresh_rois()
+        return window
+
+    def insegt(self) -> InSegtWindow:
+        """The InSegt window (not shown)."""
+        return self._region_window("insegt_window", InSegtWindow)
+
+    def otsu(self) -> OtsuWindow:
+        """The Otsu window (not shown)."""
+        return self._region_window("otsu_window", OtsuWindow)
+
+    @staticmethod
+    def _bring_up(window) -> None:
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def ud_fibres(self) -> UdFiberWindow:
+        """The UD fibre tracking window, created and connected on first use (not shown)."""
+        if self.ud_fiber_window is None:
+            self.ud_fiber_window = UdFiberWindow(self.state, self)
+            self.ud_fiber_window.resultReady.connect(self.add_result)
+            self.volumeChanged.connect(self.ud_fiber_window.reset)
+            frame = self.frameGeometry()
+            self._place(self.ud_fiber_window, frame.left() + 80, frame.top() + 80)
+        self.ud_fiber_window.refresh()
+        return self.ud_fiber_window
+
+    def reconstruct(self) -> ReconstructWindow:
+        """The reconstruction window, created and connected on first use (not shown)."""
+        if self.reconstruct_window is None:
+            self.reconstruct_window = ReconstructWindow(self.state, self)
+            self.reconstruct_window.resultReady.connect(self.add_result)
+            self.volumeChanged.connect(self.reconstruct_window.reset)
+            frame = self.frameGeometry()
+            self._place(self.reconstruct_window, frame.left() + 100, frame.top() + 100)
+        self.reconstruct_window.refresh()
+        return self.reconstruct_window
+
+    def mesh(self) -> MeshWindow:
+        """The FE mesh window, created and connected on first use (not shown)."""
+        if self.mesh_window is None:
+            self.mesh_window = MeshWindow(self.state, self)
+            self.volumeChanged.connect(self.mesh_window.reset)
+            frame = self.frameGeometry()
+            self._place(self.mesh_window, frame.left() + 120, frame.top() + 120)
+        self.mesh_window.refresh()
+        return self.mesh_window
+
+    def show_mesh(self) -> None:
+        """Analysis → UD fibre tracking → Generate FE mesh, in its own window."""
+        self._bring_up(self.mesh())
+
+    def show_reconstruct(self) -> None:
+        """Analysis → UD fibre tracking → Reconstruct binarized image, in its own window."""
+        self._bring_up(self.reconstruct())
+
+    def show_ud_fibres(self) -> None:
+        """Analysis → UD fibre tracking → Track: continuous fibres along z, in their own window."""
+        self._bring_up(self.ud_fibres())
+
+    def show_insegt(self) -> None:
+        """Analysis → Segmentation → InSegt: interactive segmentation, in its own window."""
+        self._bring_up(self.insegt())
+
+    def show_otsu(self) -> None:
+        """Analysis → Segmentation → Otsu: threshold and watershed, in its own window."""
+        self._bring_up(self.otsu())
+
+    def data(self) -> DataWindow:
+        """The histogram window, created on first use (not shown)."""
         if self.data_window is None:
             self.data_window = DataWindow(self.state, self)
             frame = self.frameGeometry()
-            self.data_window.move(frame.right() + 8, frame.top())
+            self._place(self.data_window, frame.right() + 8, frame.top())
         self.data_window.refresh_results()
+        return self.data_window
+
+    def show_data(self) -> None:
+        """Data → Histograms: the plot window, beside this one."""
+        self.data()
         self.data_window.show()
         self.data_window.raise_()
         self.data_window.activateWindow()
+
+    def _place(self, window: QWidget, x: int, y: int) -> None:
+        """Move ``window`` to ``(x, y)``, pulled back inside the screen of this window.
+
+        Beside a maximised main window, or across the gap between two monitors, the
+        wanted spot is off every screen and the window would open out of sight.
+        """
+        area = self.screen().availableGeometry()
+        size = window.frameGeometry().size().expandedTo(window.sizeHint())
+        x = max(area.left(), min(x, area.right() + 1 - size.width()))
+        y = max(area.top(), min(y, area.bottom() + 1 - size.height()))
+        window.move(x, y)
+
+    def export_slices(self) -> None:
+        """Export → Slices as TIFF."""
+        if self.state.volume is None:
+            QMessageBox.information(self, "Export", "Import a volume first.")
+            return
+        dialog = ExportDialog(self.state, self)
+        if dialog.exec() == ExportDialog.DialogCode.Accepted and dialog.written:
+            n = len(dialog.written)
+            where = dialog.written[0] if n == 1 else dialog.written[0].parent
+            self.statusBar().showMessage(
+                f"Exported {n} file{'s' if n > 1 else ''} to {where}", 8000
+            )
+        dialog.deleteLater()
+
+    # --- results and regions to and from files ------------------------------------------
+
+    def export_result(self, path: str | None = None) -> None:
+        """Export → Selected result: the result selected in the Results panel, as .npz."""
+        layer = self.results_panel.current()
+        if layer is None or self.state.volume is None:
+            QMessageBox.information(self, "Export", "Select a result in the Results panel.")
+            return
+        if not path:
+            safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in layer.name)
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export result", str(Path.home() / f"{safe.strip('_')}.npz"),
+                "Result (*.npz)",
+            )  # fmt: skip
+        if not path:
+            return
+        roi = next((r for r in self.state.rois if r.name == layer.region), None)
+        try:
+            written = save_result(path, layer, self.state.shape, roi)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export", f"Could not write: {exc}")
+            return
+        self.statusBar().showMessage(f"Exported {layer.name} to {written}", 8000)
+
+    def import_results(self, paths: list[str] | None = None) -> None:
+        """File → Import results: results saved as .npz, with their regions if missing."""
+        if self.state.volume is None:
+            QMessageBox.information(self, "Import", "Import the volume of the results first.")
+            return
+        if not paths:
+            paths, _ = QFileDialog.getOpenFileNames(self, "Import results", "", "Result (*.npz)")
+        failed = []
+        for path in paths:
+            try:
+                layer, roi = load_result(path, self.state.shape)
+            except (OSError, ValueError, KeyError) as exc:
+                failed.append(f"{Path(path).name}: {exc}")
+                continue
+            if roi is not None:
+                layer.region = self._adopt_region(roi)
+            self.add_result(layer)
+        if failed:
+            QMessageBox.warning(self, "Import", "\n".join(failed))
+
+    def _adopt_region(self, roi: Roi) -> str:
+        """The name of the region equal in shape to ``roi``, adding ``roi`` if none is."""
+        for r in self.state.rois:
+            if same_shape(r, roi):
+                return r.name
+        names = {r.name for r in self.state.rois}
+        name, k = roi.name, 2
+        while name in names:
+            name, k = f"{roi.name} ({k})", k + 1
+        s = self.state
+        s.rois.append(replace(roi, name=name))
+        s.roi_visible.append(True)
+        s.roi_colors.append(roi_color(len(s.rois) - 1))
+        self.roi_panel.sync()
+        self.roi_panel.roisChanged.emit()
+        return name
+
+    def export_regions(self, path: str | None = None) -> None:
+        """Export → Regions: every region of interest, as JSON."""
+        if not self.state.rois:
+            QMessageBox.information(self, "Export", "There are no regions of interest.")
+            return
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export regions", str(Path.home() / "regions.json"), "Regions (*.json)"
+            )
+        if not path:
+            return
+        try:
+            save_rois(path, self.state.rois, self.state.shape)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export", f"Could not write: {exc}")
+            return
+        self.statusBar().showMessage(f"Exported {len(self.state.rois)} regions to {path}", 8000)
+
+    def import_regions(self, path: str | None = None) -> None:
+        """File → Import regions: regions saved as JSON, added to those there are."""
+        if self.state.volume is None:
+            QMessageBox.information(self, "Import", "Import the volume of the regions first.")
+            return
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Import regions", "", "Regions (*.json)")
+        if not path:
+            return
+        try:
+            rois, shape = load_rois(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, "Import", f"{Path(path).name}: {exc}")
+            return
+        if shape is not None and tuple(shape) != self.state.shape:
+            QMessageBox.warning(
+                self, "Import", "The regions were drawn on a volume of another size."
+            )
+            return
+        for roi in rois:
+            self._adopt_region(roi)
+
+    def export_scene(self, path: str | None = None, compress: bool | None = None) -> None:
+        """Export → Scene: the volume, display, regions and results in one file."""
+        if self.state.volume is None:
+            QMessageBox.information(self, "Export", "There is no volume to save.")
+            return
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export scene", str(Path.home() / f"scene{SCENE_SUFFIX}"),
+                f"Scene (*{SCENE_SUFFIX})",
+            )  # fmt: skip
+        if not path:
+            return
+        if compress is None:
+            mb = self.state.volume.nbytes / 2**20
+            answer = QMessageBox.question(
+                self, "Export scene",
+                f"Compress the volume ({mb:,.0f} MB)? Smaller, but slower to save and open.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )  # fmt: skip
+            compress = answer == QMessageBox.StandardButton.Yes
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            written = save_scene(path, self.state, compress)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export", f"Could not write: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        n = len(self.state.results)
+        self.statusBar().showMessage(f"Saved the scene ({n} results) to {written}", 8000)
+
+    def import_scene(self, path: str | None = None) -> None:
+        """File → Import scene: replace the session by one saved with Export → Scene."""
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Import scene", "", f"Scene (*{SCENE_SUFFIX})"
+            )
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.clear_volume()  # free the old volume before reading the new one
+            self.state.clear_rois()
+            self.state.clear_results()
+            scene = load_scene(path)
+        except (OSError, ValueError, KeyError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Import", f"{Path(path).name}: {exc}")
+            return
+        try:
+            self.set_volume(scene.volume, scene.spacing)
+            s = self.state
+            s.window = tuple(scene.window)
+            s.slices = [min(max(0, int(k)), n - 1) for k, n in zip(scene.slices, s.shape,
+                                                                    strict=True)]  # fmt: skip
+            s.visible = list(scene.visible)
+            s.rois = list(scene.rois)
+            s.roi_visible = list(scene.roi_visible)
+            s.roi_colors = list(scene.roi_colors) or [roi_color(i) for i in range(len(s.rois))]
+            self.panel.sync()
+            self._window_changed()
+            for axis in range(3):
+                self._slice_changed(axis)
+            self.view3d.update_visibility()
+            self.roi_panel.sync()
+            self.roi_panel.roisChanged.emit()
+            for layer in scene.results:
+                self.add_result(layer)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(
+            f"Opened {Path(path).name}: {len(scene.rois)} regions, {len(scene.results)} results",
+            8000,
+        )
 
     def show_rois(self) -> None:
         """Analysis → Regions of interest: bring the ROI panel to the front."""
@@ -577,8 +973,7 @@ class MainWindow(QMainWindow):
         nz, ny, nx = s.shape
         sz, sy, sx = s.spacing
         self.info.setText(
-            f"{nx} × {ny} × {nz} (x × y × z)   {s.volume.dtype}   "
-            f"voxel {sx:g} × {sy:g} × {sz:g}"
+            f"{nx} × {ny} × {nz} (x × y × z)   {s.volume.dtype}   voxel {sx:g} × {sy:g} × {sz:g}"
         )
 
     def _about(self) -> None:

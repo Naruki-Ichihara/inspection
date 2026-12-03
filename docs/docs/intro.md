@@ -7,8 +7,9 @@ sidebar_position: 1
 # inspection
 
 `inspection` analyses X-ray CT volumes of fibre-reinforced composites: it reads the
-slices, computes the fibre orientation from the structure tensor, binarises the volume,
-and, in the composites plugin, predicts kink-band initiation in compression and
+slices, computes the fibre orientation from the structure tensor, binarises the volume and
+splits touching fibres, segments it interactively from a few annotated slices (InSegt
+plugin), and, in the composites plugin, predicts kink-band initiation in compression and
 bending from material data.
 
 ## Installation
@@ -28,7 +29,9 @@ tifffile.
 | `inspection.io` | Read slices (TIFF, PNG, ..., DICOM) and multi-page TIFF stacks; write `.vti` for ParaView |
 | `inspection.structure_tensor` | Structure tensor of a volume |
 | `inspection.orientation` | Fibre direction, angles, mean direction, anisotropy |
-| `inspection.segmentation` | Otsu threshold and binarisation |
+| `inspection.segmentation` | Otsu threshold, binarisation, and watershed splitting of touching objects |
+| `inspection.plugin.insegt` | Interactive segmentation into named classes from a few annotated slices |
+| `inspection.plugin.ud_fiber_track` | Continuous UD fibres along z, one by one: tracked from their cross-sections, mended and fitted |
 | `inspection.plugin.composites` | Composites: materials, shear law, homogenisation, compressive strength, elastic properties, kinking models |
 
 The core never imports `inspection.plugin`.

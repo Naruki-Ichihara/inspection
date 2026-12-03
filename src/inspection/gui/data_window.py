@@ -188,22 +188,26 @@ class DataWindow(QMainWindow):
 
     # --- results ------------------------------------------------------------------------
 
+    def _orientation(self) -> list[ResultLayer]:
+        """The orientation results (segmentations have no maps to plot)."""
+        return [r for r in self.state.results if isinstance(r, ResultLayer)]
+
     def _results(self) -> list[ResultLayer]:
-        return [r for r in self.state.results if id(r) not in self._excluded]
+        return [r for r in self._orientation() if id(r) not in self._excluded]
 
     def refresh_results(self) -> None:
         """Rebuild the list after results were added, removed or renamed."""
-        key = tuple((id(r), r.name, r.color) for r in self.state.results)
+        key = tuple((id(r), r.name, r.color) for r in self._orientation())
         if key == getattr(self, "_listed", None):
             return  # only the 3D display changed: nothing to redraw here
         self._listed = key
-        alive = {id(r) for r in self.state.results}
+        alive = {id(r) for r in self._orientation()}
         self._excluded &= alive
         for key in [k for k in self._cache if k[0] not in alive]:
             del self._cache[key]  # ids can be reused once a result is deleted
         self.list.blockSignals(True)
         self.list.clear()
-        for r in self.state.results:
+        for r in self._orientation():
             item = QTreeWidgetItem([r.name])
             item.setIcon(0, _swatch(r.color))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -215,7 +219,7 @@ class DataWindow(QMainWindow):
         self._controls_changed()
 
     def _on_item_changed(self, item: QTreeWidgetItem, _column: int) -> None:
-        r = self.state.results[self.list.indexOfTopLevelItem(item)]
+        r = self._orientation()[self.list.indexOfTopLevelItem(item)]
         if item.checkState(0) == Qt.CheckState.Checked:
             self._excluded.discard(id(r))
         else:

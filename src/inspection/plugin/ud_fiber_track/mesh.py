@@ -1,0 +1,776 @@
+"""A finite-element mesh of UD fibres and matrix, from the fibres' centre lines (gmsh).
+
+Each fibre becomes a solid lofted through circles of its diameter centred on its centre
+line every few slices (OpenCASCADE, through gmsh); the solids and the box of the region
+are fragmented together, so fibres and matrix share their interfaces, and the whole is
+meshed with tetrahedra (gmsh). Before that:
+
+* **fibres closer** than ``d + gap`` anywhere (gmsh cannot mesh surfaces that touch) are
+  either moved apart, keeping their diameter (``resolve="shift"``, the default), or shrunk
+  (``"shrink"``) down to ``min_diameter`` (80 % of the diameter); of two lines that would
+  need more, the one straying furthest from the common direction is dropped;
+* a fibre that would graze a side of the region (OpenCASCADE cannot cut a surface that
+  grazes a plane) is settled: it is decided once whether it crosses that side, and it is
+  moved where needed to cross it, or stay clear of it, by a tenth of a diameter all along
+  (:func:`_settle_at_sides`); the radius is kept.
+
+Lines that do not span every slice are continued from their ends along the fibres' common
+direction; fibres cut by the sides are clipped there.
+
+The result (:class:`FeMesh`) is a tetrahedral mesh, linear (``TET4``) or quadratic
+(``TET10``, the node order of VTK and meshio): ``points (N, 3)`` and ``cells (M, 4 | 10)``,
+with per-element arrays for the material (0 matrix, 1 fibre), the fibre number and the
+fibre direction. It loads directly into FEAX as ``feax.Mesh(points, cells, ele_type)``;
+the material and direction are per-cell arrays in the order of ``cells``. Coordinates are
+physical: voxel indices of the volume ``(x, y, z) = (column, row, slice)`` times the voxel
+spacing.
+
+Needs gmsh (``pip install gmsh``; GPL).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .modify import common_slope
+
+__all__ = ["FeMesh", "fibre_mesh"]
+_COUPLING = 30  # rounds matching the sections to the points between them
+
+# gmsh's 10-node tetrahedron to VTK's (and meshio's, FEAX's): the last two edge nodes swap
+_TET10_FROM_GMSH = [0, 1, 2, 3, 4, 5, 6, 7, 9, 8]
+# swapping corners 1 and 2 (to flip a tetrahedron) in VTK's 10-node order
+_TET10_FLIP = [0, 2, 1, 3, 6, 5, 4, 7, 9, 8]
+
+
+@dataclass
+class FeMesh:
+    """A conforming tetrahedral mesh of fibres and matrix."""
+
+    points: np.ndarray
+    """``(N, 3)`` float64 node coordinates ``(x, y, z)``, physical units."""
+    cells: np.ndarray
+    """``(M, 4)`` (TET4) or ``(M, 10)`` (TET10) int32 node indices, positive volume."""
+    material: np.ndarray
+    """``(M,)`` int8: 0 matrix, 1 fibre."""
+    fibre: np.ndarray
+    """``(M,)`` int32: the fibre (index of its centre line in the input) of each element,
+    -1 for the matrix."""
+    direction: np.ndarray
+    """``(M, 3)`` float32 unit fibre direction of fibre elements (0 for the matrix)."""
+    info: dict = field(default_factory=dict)
+    """What was built: counts, settings, the fibres dropped and shrunk, the quality."""
+    ele_type: str = "TET4"
+    periodic: np.ndarray | None = None
+    """For a periodic mesh, ``(K, 3)`` int32 rows ``(master, slave, axis)``: node
+    ``slave`` on the side ``x = x0`` (axis 0) or ``y = y0`` (axis 1) is node ``master`` on
+    the opposite side translated by the period. None if not periodic."""
+
+    @property
+    def n_nodes(self) -> int:
+        return len(self.points)
+
+    @property
+    def n_elements(self) -> int:
+        return len(self.cells)
+
+    def save(self, path: str | Path) -> Path:
+        """Write a ``.npz`` with ``points``, ``cells``, ``ele_type``, ``material``,
+        ``fibre``, ``direction`` and ``info`` (JSON)."""
+        path = Path(path)
+        if path.suffix.lower() != ".npz":
+            path = path.with_suffix(".npz")
+        np.savez_compressed(
+            path,
+            points=self.points,
+            cells=self.cells,
+            ele_type=np.array(self.ele_type),
+            material=self.material,
+            fibre=self.fibre,
+            direction=self.direction,
+            info=np.array(json.dumps(self.info)),
+            **({} if self.periodic is None else {"periodic": self.periodic}),
+        )
+        return path
+
+    @classmethod
+    def load(cls, path: str | Path) -> FeMesh:
+        """Read a mesh written by :meth:`save`."""
+        with np.load(path, allow_pickle=False) as f:
+            return cls(
+                points=f["points"],
+                cells=f["cells"],
+                material=f["material"],
+                fibre=f["fibre"],
+                direction=f["direction"],
+                info=json.loads(str(f["info"])),
+                ele_type=str(f["ele_type"]),
+                periodic=f["periodic"] if "periodic" in f.files else None,
+            )
+
+    def save_vtu(self, path: str | Path) -> Path:
+        """Write a VTK unstructured grid (``.vtu``, e.g. for ParaView) with the material,
+        fibre and direction as cell data. Needs PyVista."""
+        import pyvista as pv
+
+        path = Path(path)
+        if path.suffix.lower() != ".vtu":
+            path = path.with_suffix(".vtu")
+        k = self.cells.shape[1]
+        kind = pv.CellType.TETRA if k == 4 else pv.CellType.QUADRATIC_TETRA
+        cells = np.column_stack([np.full(len(self.cells), k), self.cells]).ravel()
+        grid = pv.UnstructuredGrid(cells, np.full(len(self.cells), kind, np.uint8), self.points)
+        grid.cell_data["material"] = self.material
+        grid.cell_data["fibre"] = self.fibre
+        grid.cell_data["direction"] = self.direction
+        grid.save(str(path))
+        return path
+
+    def section(self, z: float) -> tuple[np.ndarray, np.ndarray]:
+        """The cut of the mesh by the plane at height ``z`` (physical): per element cut,
+        its polygon ``(K, 4, 2)`` ``(x, y)`` (a triangle has a NaN fourth corner) in order
+        around it, and the material."""
+        corners = self.points[self.cells[:, :4]]  # (M, 4, 3)
+        span = np.ptp(self.points[:, 2]) or 1.0
+        dz = corners[..., 2] - (z + 1e-7 * span)  # off any node, so every cut has 3-4 corners
+        cut = np.flatnonzero((dz.min(axis=1) < 0) & (dz.max(axis=1) > 0))
+        p, h = corners[cut], dz[cut]
+        out = np.full((len(cut), 6, 2), np.nan)
+        for e, (i, j) in enumerate(((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))):
+            hi, hj = h[:, i], h[:, j]
+            on = hi * hj < 0
+            t = np.where(on, hi / np.where(on, hi - hj, 1.0), 0.0)
+            pt = p[:, i, :2] + (p[:, j, :2] - p[:, i, :2]) * t[:, None]
+            out[on, e] = pt[on]
+        centre = np.nanmean(out, axis=1)
+        angle = np.arctan2(out[..., 1] - centre[:, None, 1], out[..., 0] - centre[:, None, 0])
+        angle = np.where(np.isnan(angle), np.inf, angle)
+        order = np.argsort(angle, axis=1)
+        out = np.take_along_axis(out, order[..., None], axis=1)[:, :4]
+        return out, self.material[cut]
+
+
+# --- centre lines ------------------------------------------------------------------------
+
+
+def _lines_at(centres, offsets, z: np.ndarray) -> np.ndarray:
+    """``(F, len(z), 2)`` ``(row, column)`` of every line at the slice coordinates ``z``,
+    continued straight beyond its ends along the fibres' common direction (a short line's
+    own slope is too noisy to follow far)."""
+    common = common_slope(centres, offsets)
+    out = np.empty((len(offsets) - 1, len(z), 2))
+    for i in range(len(offsets) - 1):
+        p = centres[offsets[i] : offsets[i + 1]]
+        for a in (1, 2):
+            v = np.interp(z, p[:, 0], p[:, a])
+            for ref, sel in ((p[0], z < p[0, 0]), (p[-1], z > p[-1, 0])):
+                v[sel] = ref[a] + common[a - 1] * (z[sel] - ref[0])
+            out[i, :, a - 1] = v
+    return out
+
+
+def _radii(c: np.ndarray, diameter: float, gap: float, box=None):
+    """Per fibre: the radius keeping ``gap`` of matrix to every other fibre in every
+    section, and the pairs with their limit. ``c``: ``(F, L, 2)`` centres ``(row,
+    column)``; with ``box`` ``(H, W)`` the distances are periodic."""
+    r = np.full(c.shape[0], diameter / 2.0)
+    all_pairs, all_limits = [], []
+    period = None if box is None else np.asarray(box, float)
+    for j in range(c.shape[1]):
+        if period is None:
+            tree = cKDTree(c[:, j])
+        else:
+            tree = cKDTree(np.mod(c[:, j], period) % period, boxsize=period)
+        pairs = tree.query_pairs(diameter + gap, output_type="ndarray")
+        if pairs.size == 0:
+            continue
+        delta = c[pairs[:, 0], j] - c[pairs[:, 1], j]
+        if period is not None:
+            delta -= period * np.round(delta / period)
+        dist = np.hypot(*delta.T)
+        limit = np.maximum(dist - gap, 0.0) / 2.0
+        np.minimum.at(r, pairs[:, 0], limit)
+        np.minimum.at(r, pairs[:, 1], limit)
+        all_pairs.append(pairs)
+        all_limits.append(limit)
+    if not all_pairs:
+        return r, np.zeros((0, 2), np.int64), np.zeros(0)
+    return r, np.vstack(all_pairs), np.concatenate(all_limits)
+
+
+def _drop_conflicts(c: np.ndarray, z: np.ndarray, diameter: float, gap: float,
+                    min_diameter: float, box=None) -> np.ndarray:  # fmt: skip
+    """The lines kept: until no fibre must shrink below ``min_diameter``, in each conflict
+    the line straying furthest from the common direction is dropped."""
+    common = np.median((c[:, -1] - c[:, 0]) / (z[-1] - z[0]), axis=0)
+    resid = c - (c[:, :1] + common[None, None] * (z - z[0])[None, :, None])
+    resid -= resid.mean(axis=1, keepdims=True)
+    stray = np.hypot(resid[..., 0], resid[..., 1]).max(axis=1)
+    keep = np.arange(c.shape[0])
+    while True:
+        _, pairs, limit = _radii(c[keep], diameter, gap, box)
+        bad = pairs[limit < min_diameter / 2.0]
+        if len(bad) == 0:
+            return keep
+        worst = np.unique(bad.ravel())
+        keep = np.delete(keep, worst[np.argmax(stray[keep[worst]])])
+
+
+def _dips(c: np.ndarray, z: np.ndarray, diameter: float, gap: float, box=None) -> np.ndarray:
+    """The segments between sections where two fibres, following smooth curves through
+    the sections (cubic splines, as the lofted surfaces do), come closer than
+    ``diameter + gap``."""
+    from scipy.interpolate import CubicSpline
+
+    if len(z) < 3:
+        return np.zeros(0, int)
+    spline = CubicSpline(z, c, axis=1)
+    period = None if box is None else np.asarray(box, float)
+    bad = set()
+    for k in range(len(z) - 1):
+        for t in (0.25, 0.5, 0.75):
+            p = spline(z[k] + t * (z[k + 1] - z[k]))
+            if period is None:
+                tree = cKDTree(p)
+            else:
+                tree = cKDTree(np.mod(p, period) % period, boxsize=period)
+            if tree.query_pairs(diameter + gap):
+                bad.add(k)
+                break
+    return np.array(sorted(bad), int)
+
+
+def _pair_directions(c: np.ndarray, reach: float, period) -> dict:
+    """For every two fibres that come within ``reach`` somewhere: the direction from the
+    second to the first, averaged over all sections. Separating along it never makes two
+    fibres swap sides from one section to the next (passing through each other)."""
+    acc: dict[tuple[int, int], np.ndarray] = {}
+    for j in range(c.shape[1]):
+        pj = c[:, j]
+        tree = cKDTree(pj) if period is None else cKDTree(np.mod(pj, period) % period,
+                                                          boxsize=period)  # fmt: skip
+        for a, b in tree.query_pairs(reach):
+            acc.setdefault((a, b), np.zeros(2))
+    out = {}
+    for a, b in acc:
+        delta = c[a] - c[b]  # (Z, 2)
+        if period is not None:
+            delta -= period * np.round(delta / period)
+        unit = delta / np.maximum(np.hypot(*delta.T), 1e-9)[:, None]
+        mean = unit.mean(axis=0)
+        norm = np.hypot(*mean)
+        out[(a, b)] = mean / norm if norm > 1e-6 else np.array([1.0, 0.0])
+    return out
+
+
+def _separate(pos: np.ndarray, target: float, period, step: float, max_iter: int,
+              directions: dict):  # fmt: skip
+    """Move the points ``(F, 2)`` of one section apart until every two are ``target``
+    apart: each round, every pair closer than that moves apart along its direction (from
+    ``directions``, else the line joining them) until their separation along it is
+    ``target``, each by half the shortfall (at most ``step``), the moves of all pairs
+    summed and damped by half. Returns the points and whether they are all apart."""
+    pos = pos.copy()
+    for _ in range(max_iter):
+        if period is None:
+            tree = cKDTree(pos)
+        else:
+            tree = cKDTree(np.mod(pos, period) % period, boxsize=period)
+        pairs = tree.query_pairs(target, output_type="ndarray")
+        if pairs.size == 0:
+            return pos, True
+        delta = pos[pairs[:, 0]] - pos[pairs[:, 1]]
+        if period is not None:
+            delta -= period * np.round(delta / period)
+        dist = np.hypot(*delta.T)
+        unit = np.array([
+            directions.get((int(a), int(b)), d / max(r, 1e-9) if r > 1e-9 else (1.0, 0.0))
+            for (a, b), d, r in zip(pairs, delta, dist, strict=True)
+        ])  # fmt: skip
+        along = (delta * unit).sum(axis=1)
+        size = np.minimum(step, 0.5 * np.maximum(target - along, 0.0) + 1e-3)[:, None] * unit
+        move = np.zeros_like(pos)
+        np.add.at(move, pairs[:, 0], size)
+        np.add.at(move, pairs[:, 1], -size)
+        pos += 0.5 * move
+    return pos, False
+
+
+def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
+                 step: float = 1.0, max_iter: int = 2000, smooth: float = 1.0):  # fmt: skip
+    """Move fibres apart, keeping their diameter, until every two are at least
+    ``diameter + gap`` apart in every section and halfway between sections.
+
+    Fibres too close are pushed apart pair by pair, by at most ``step`` a round
+    (:func:`_separate`), each pair along one direction for the whole length (its mean
+    direction: :func:`_pair_directions`), so no two fibres swap sides between sections.
+    The shifts are then smoothed along z (Gaussian of ``smooth`` sections), so a
+    trajectory bends smoothly around a conflict and stays as measured where there is
+    none, and the sections separated again. ``c``: ``(F, Z, 2)`` centres; with ``box``
+    ``(H, W)`` the distances are periodic.
+
+    Returns the moved centres and the fibres still too close (none if all resolved).
+    """
+    from scipy.ndimage import gaussian_filter1d
+
+    target = (diameter + gap) * (1 + 1e-4)
+    period = None if box is None else np.asarray(box, float)
+    directions = _pair_directions(c, 1.5 * target, period)
+
+    def separate_all(pos):
+        # the sections and the points halfway between them (the loft passes near both)
+        mid = 0.5 * (pos[:, 1:] + pos[:, :-1])
+        both = np.empty((pos.shape[0], 2 * pos.shape[1] - 1, 2))
+        both[:, ::2], both[:, 1::2] = pos, mid
+        for _ in range(_COUPLING):
+            for j in range(both.shape[1]):
+                both[:, j], _ = _separate(both[:, j], target, period, step, max_iter,
+                                          directions)  # fmt: skip
+            # the sections take the moves of the midpoints around them
+            fix = both[:, 1::2] - 0.5 * (both[:, 2::2] + both[:, :-2:2])
+            if np.abs(fix).max() < 1e-3:
+                break
+            both[:, ::2][:, :-1] += 0.5 * fix
+            both[:, ::2][:, 1:] += 0.5 * fix
+            both[:, 1::2] = 0.5 * (both[:, 2::2] + both[:, :-2:2])
+        return both[:, ::2]
+
+    moved = separate_all(c)
+    if smooth > 0 and c.shape[1] > 2:
+        shift = gaussian_filter1d(moved - c, smooth, axis=1, mode="nearest")
+        moved = separate_all(c + shift)
+    _, pairs, limit = _radii(moved, diameter, gap, box)
+    still = np.unique(pairs[limit < diameter / 2 - 1e-6].ravel()) if len(pairs) else []
+    return moved, np.asarray(still, int)
+
+
+def _settle_at_sides(c: np.ndarray, radii: np.ndarray, width: float, height: float,
+                     margin: float, periodic: bool = False) -> tuple[np.ndarray, int]:  # fmt: skip
+    """Keep every fibre clear of tangency with the sides along its whole length.
+
+    OpenCASCADE cannot cut reliably a surface that grazes a plane, and a fibre drifting
+    across a side grazes it somewhere. So for each fibre and side it comes within
+    ``radius + margin`` of, it is decided once whether it crosses that side (if its centre
+    is on average less than a radius from it there) or not, and the sections where it
+    is less than ``margin`` from that are moved: a crossing fibre to cross by at least
+    ``margin``, the others to stay clear by ``margin``. For a periodic region the seams
+    count (a fibre and its copies move alike). ``c``: ``(F, Z, 2)`` ``(row, column)``.
+
+    Returns the centres and the number of fibres moved.
+    """
+    out = c.copy()
+    moved = np.zeros(len(c), bool)
+    for axis, size in ((1, width), (0, height)):  # columns against x sides, rows y sides
+        v = out[..., axis]
+        m = np.mod(v, size) if periodic else v
+        for side in (0, 1):
+            dist = m if side == 0 else size - m  # (F, Z) centre to that side
+            r = radii[:, None]
+            near = dist < r + 2 * margin
+            for f in np.flatnonzero(near.any(axis=1)):
+                sel = near[f]
+                crossing = dist[f, sel].mean() < r[f, 0]
+                target = (r[f, 0] - margin) if crossing else (r[f, 0] + margin)
+                want = np.minimum(dist[f], target) if crossing else np.maximum(dist[f], target)
+                change = want - dist[f]
+                if np.abs(change).max() < 1e-9:
+                    continue
+                moved[f] = True
+                # moving away from side 0 increases the column; from side 1 decreases it
+                v[f] += change if side == 0 else -change
+                m[f] = np.mod(v[f], size) if periodic else v[f]
+    return out, int(moved.sum())
+
+
+# --- the mesh ----------------------------------------------------------------------------
+
+
+def fibre_mesh(
+    centres: np.ndarray,
+    offsets: np.ndarray,
+    shape: tuple[int, int, int],
+    diameter: float,
+    size: float | None = None,
+    sections: float | None = None,
+    gap: float | None = None,
+    min_diameter: float | None = None,
+    order: int = 1,
+    optimize: bool = True,
+    spacing: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    threads: int = 0,
+    progress: Callable[[int, int], None] | None = None,
+    periodic: bool = False,
+    periodic_length: float | None = None,
+    periodic_band: float | None = None,
+    resolve: str = "shift",
+) -> FeMesh:
+    """A conforming tetrahedral mesh of the fibres and the matrix of a stack (gmsh).
+
+    Parameters
+    ----------
+    centres, offsets
+        Centre lines in the stack's voxels, points ``(slice, row, column)``; the fibres
+        run along the slices (z).
+    shape
+        ``(n, H, W)`` of the stack: the region meshed is ``[0, W] x [0, H] x [0, n]``.
+    diameter
+        Fibre diameter [voxels].
+    size
+        Element size [voxels]; default ``diameter / 4`` (smaller where surfaces curve).
+    sections
+        Distance between the circles a fibre is lofted through [slices]; default
+        ``diameter``.
+    gap
+        Least matrix width kept between fibres [voxels]; default ``0.05 diameter``.
+    min_diameter
+        With ``resolve="shrink"``: the smallest diameter a fibre may be shrunk to
+        [voxels]; a fibre that would have to shrink further is dropped. Default
+        ``0.8 diameter``.
+    order
+        1: linear tetrahedra (TET4); 2: quadratic (TET10).
+    optimize
+        Improve the elements with gmsh's Netgen optimiser (slower, better quality); for a
+        periodic mesh gmsh's own optimiser, which keeps the sides matched.
+    spacing
+        Voxel size ``(z, y, x)``: the physical units of the mesh. ``x`` and ``y`` must be
+        equal (the fibres' circles).
+    origin
+        Voxel index ``(z, y, x)`` of the stack's first voxel in the volume.
+    threads
+        Threads for gmsh; 0: its default.
+    progress
+        ``progress(done, total)`` between the stages (geometry, fragments, mesh,
+        optimisation, output).
+    periodic
+        Enforce periodicity across the sides: the trajectories are made continuous across
+        them (:func:`~.periodic.periodic_lines`, with ``periodic_length`` and
+        ``periodic_band``), distances are periodic, a fibre crossing a side also enters
+        through the opposite one, and the mesh is periodic: the nodes of opposite sides
+        match by translation (:attr:`FeMesh.periodic`). The top and bottom are not.
+    resolve
+        Fibres closer than ``diameter + gap``: ``"shift"`` moves them apart, keeping their
+        diameter, to leave at least ``max(gap, 0.4 size)`` of matrix (thinner gaps make
+        poor elements; :func:`_shift_apart`; any left too close are dropped), ``"shrink"``
+        shrinks them, down to ``min_diameter``, dropping the ones that would need more.
+
+    Raises
+    ------
+    ValueError
+        Bad settings, or no fibre left.
+    RuntimeError
+        gmsh failed (the message says where).
+    """
+    import gmsh
+
+    d = float(diameter)
+    if d <= 0:
+        raise ValueError(f"diameter must be > 0, got {d}")
+    if order not in (1, 2):
+        raise ValueError(f"order must be 1 or 2, got {order}")
+    sz, sy, sx = (float(v) for v in spacing)
+    if not np.isclose(sx, sy):
+        raise ValueError(f"the in-plane voxel must be square, got {sx} x {sy}")
+    size = 0.25 * d if size is None else float(size)
+    sections = d if sections is None else float(sections)
+    gap = 0.05 * d if gap is None else float(gap)
+    min_diameter = 0.8 * d if min_diameter is None else float(min_diameter)
+    if not 0 < min_diameter <= d:
+        raise ValueError(f"min_diameter must be in (0, diameter], got {min_diameter}")
+    if resolve not in ("shift", "shrink"):
+        raise ValueError(f"resolve must be 'shift' or 'shrink', got {resolve!r}")
+    n, h, w = shape
+    oz, oy, ox = (float(v) for v in origin)
+    timing = {}
+    t0 = time.perf_counter()
+
+    def report(stage: int) -> None:
+        if progress is not None:
+            progress(stage, 5)
+
+    # sections along z: beyond both ends, so the box cuts the fibres cleanly
+    base_zs = np.concatenate(
+        [[-2.0], np.linspace(0.0, n, max(1, round(n / sections)) + 1), [n + 2.0]]
+    )  # evenly spaced: sections close together make the lofted surfaces wiggle
+    zs = base_zs
+    box2 = (float(h), float(w)) if periodic else None
+    periodic_info: dict = {}
+    shift_info: dict = {}
+    centres = np.asarray(centres, np.float64)
+    offsets = np.asarray(offsets, np.int64)
+    for refinement in range(5):
+        c = _lines_at(centres, offsets, zs)
+        if periodic:
+            from .periodic import periodic_lines
+
+            c, periodic_info = periodic_lines(c, zs, shape, d, periodic_length, periodic_band)
+        if resolve != "shift":
+            break
+        before = c
+        # shifted fibres keep a little more matrix than the least gap: elements in a gap
+        # much thinner than their size are poor
+        clearance = max(gap, 0.4 * size)
+        c, _ = _shift_apart(c, d, clearance, box2)
+        # the surfaces pass smoothly through the sections: where two would come closer
+        # than half the gap between sections, a section is added there and all redone
+        dips = _dips(c, zs, d, 0.5 * clearance, box2)
+        if len(dips) == 0 or refinement == 4:
+            break
+        zs = np.unique(np.concatenate([zs, 0.5 * (zs[dips] + zs[dips + 1])]))
+    if resolve == "shift":
+        moved = np.hypot(*(c - before).transpose(2, 0, 1)).max(axis=1)
+        shifted = moved > 0.01
+        shift_info = {
+            "fibres_shifted": int(shifted.sum()),
+            "shift_clearance": clearance,
+            "shift_max": float(moved.max()) if len(moved) else 0.0,
+            "shift_mean": float(moved[shifted].mean()) if shifted.any() else 0.0,
+            "sections_added": int(len(zs) - len(base_zs)),
+        }
+        min_diameter = d * (1 - 1e-6)  # keep the diameter: drop what is still too close
+    kept = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
+    if len(kept) == 0:
+        raise ValueError("no fibre left to mesh")
+    c = c[kept]
+    radii, _, _ = _radii(c, d, gap, box2)
+    c, settled = _settle_at_sides(c, radii, float(w), float(h), 0.1 * d, periodic)
+    if settled:  # settling may bring a fibre too close to another: check again
+        again = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
+        c, kept = c[again], kept[again]
+        radii, _, _ = _radii(c, d, gap, box2)
+
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        if threads:
+            gmsh.option.setNumber("General.NumThreads", threads)
+        gmsh.model.add("ud_fibres")
+        occ = gmsh.model.occ
+        box = occ.addBox(ox * sx, oy * sy, oz * sz, w * sx, h * sy, n * sz)
+        solids, solid_fibre = [], []
+        shifts = [(0.0, 0.0)]
+        if periodic:  # copies of the fibres crossing a side, entering through the other
+            shifts = [(a * h, b * w) for a in (-1, 0, 1) for b in (-1, 0, 1)]
+        for f in range(len(c)):
+            rs = np.full(len(zs), radii[f])
+            for dyy, dxx in shifts:
+                cyy, cxx = c[f, :, 0] + dyy, c[f, :, 1] + dxx
+                # a copy is built if it comes within a diameter of the region in some
+                # section: between sections the lofted surface may bulge into the region,
+                # and the opposite side must then hold the same cut (else the sides do not
+                # match); a copy that stays outside is removed with the other outside pieces
+                reach = rs + d
+                near = (cxx + reach > 0) & (cxx - reach < w) & (cyy + reach > 0) & (cyy - reach < h)
+                if not near.any():
+                    continue
+                wires = []
+                for j, zz in enumerate(zs):
+                    circle = occ.addCircle(
+                        (cxx[j] + ox) * sx, (cyy[j] + oy) * sy, (zz + oz) * sz, rs[j] * sx
+                    )
+                    wires.append(occ.addCurveLoop([circle]))
+                solids.append(occ.addThruSections(wires, makeSolid=True, makeRuled=False)[0][1])
+                solid_fibre.append(f)
+        timing["geometry"] = time.perf_counter() - t0
+        report(1)
+        _, pieces = occ.fragment([(3, box)], [(3, s) for s in solids])
+        occ.synchronize()
+        in_box = {t for _, t in pieces[0]}  # the pieces of the box: what is meshed
+        fibre_of: dict[int, int] = {}
+        for k in range(len(solids)):
+            for _, t in pieces[1 + k]:
+                fibre_of.setdefault(t, solid_fibre[k])
+        outside = [(3, t) for _, t in gmsh.model.getEntities(3) if t not in in_box]
+        occ.remove(outside, recursive=True)
+        occ.synchronize()
+        timing["fragments"] = time.perf_counter() - t0 - sum(timing.values())
+        report(2)
+        bounds = (ox * sx, (ox + w) * sx, oy * sy, (oy + h) * sy)
+        slaves = _set_periodic(gmsh, occ, bounds) if periodic else []
+
+        h_phys = size * sx
+        gmsh.option.setNumber("Mesh.MeshSizeMax", h_phys)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.3 * h_phys)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
+        try:
+            gmsh.model.mesh.generate(3)
+        except Exception as exc:  # name the fibres (or sides) whose surfaces clash
+            import re
+
+            where = []
+            for tag in map(int, re.findall(r"surface (\d+)", str(exc))):
+                up, _ = gmsh.model.getAdjacencies(2, tag)
+                owners = sorted({int(kept[fibre_of[v]]) for v in up if v in fibre_of})
+                bb = [round(v, 1) for v in gmsh.model.getBoundingBox(2, tag)]
+                where.append(f"surface {tag}: fibres {owners or 'none (a side)'}, box {bb}")
+            raise RuntimeError(f"{exc} [{'; '.join(where)}]") from exc
+        timing["mesh"] = time.perf_counter() - t0 - sum(timing.values())
+        report(3)
+        if optimize:  # Netgen does not keep a periodic mesh periodic (it hangs): gmsh's own
+            gmsh.model.mesh.optimize("" if periodic else "Netgen")
+        if order == 2:
+            gmsh.model.mesh.setOrder(2)
+        timing["optimisation"] = time.perf_counter() - t0 - sum(timing.values())
+        report(4)
+
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        index = np.full(int(tags.max()) + 1, -1, np.int64)
+        index[tags] = np.arange(len(tags))
+        points = coords.reshape(-1, 3)
+        etype = 4 if order == 1 else 11  # gmsh: 4-node and 10-node tetrahedra
+        k = 4 if order == 1 else 10
+        cells, owner, quality = [], [], []
+        for _, vol in gmsh.model.getEntities(3):
+            etags, enodes = gmsh.model.mesh.getElementsByType(etype, vol)
+            if len(etags) == 0:
+                continue
+            cells.append(index[np.asarray(enodes, np.int64)].reshape(-1, k))
+            owner.append(np.full(len(etags), fibre_of.get(vol, -1)))
+            quality.append(gmsh.model.mesh.getElementQualities(etags, "gamma"))
+        pairs = []
+        for slave, axis in slaves:
+            _, nodes, master_nodes, _ = gmsh.model.mesh.getPeriodicNodes(2, slave, True)
+            if len(nodes):
+                pairs.append(np.column_stack([index[np.asarray(master_nodes, np.int64)],
+                                              index[np.asarray(nodes, np.int64)],
+                                              np.full(len(nodes), axis)]))  # fmt: skip
+    except Exception as exc:  # gmsh raises plain Exceptions
+        raise RuntimeError(f"gmsh: {exc}") from exc
+    finally:
+        gmsh.finalize()
+
+    cells = np.vstack(cells)
+    used, inverse = np.unique(cells, return_inverse=True)  # nodes of the elements only
+    points, cells = points[used], inverse.reshape(cells.shape)
+    pair_array = None
+    if periodic:
+        renumber = np.full(len(index), -1, np.int64)
+        renumber[used] = np.arange(len(used))
+        pair_array = np.unique(np.vstack(pairs), axis=0) if pairs else np.zeros((0, 3), int)
+        pair_array[:, :2] = renumber[pair_array[:, :2]]
+        pair_array = pair_array[(pair_array[:, :2] >= 0).all(axis=1)].astype(np.int32)
+    if order == 2:
+        cells = cells[:, _TET10_FROM_GMSH]
+    local = np.concatenate(owner)
+    quality = np.concatenate(quality)
+    vol = _volumes(points, cells[:, :4])
+    neg = vol < 0
+    if neg.any():
+        cells[neg] = cells[neg][:, [0, 2, 1, 3] if k == 4 else _TET10_FLIP]
+        vol = np.abs(vol)
+    material = (local >= 0).astype(np.int8)
+
+    # fibre directions at each element's height, in physical units
+    direction = np.zeros((len(cells), 3), np.float32)
+    fib = np.flatnonzero(local >= 0)
+    zc = points[cells[fib, :4], 2].mean(axis=1) / sz - oz  # slice coordinate
+    seg = np.clip(np.searchsorted(zs, zc) - 1, 0, len(zs) - 2)
+    f = local[fib]
+    dc = (c[f, seg + 1] - c[f, seg]) / (zs[seg + 1] - zs[seg])[:, None]  # (row, col)/slice
+    vec = np.column_stack([dc[:, 1] * sx, dc[:, 0] * sy, np.full(len(f), sz)])
+    direction[fib] = vec / np.linalg.norm(vec, axis=1, keepdims=True)
+    timing["output"] = time.perf_counter() - t0 - sum(timing.values())
+    report(5)
+
+    shrunk = radii < d / 2.0 - 1e-9
+    info = {
+        "ele_type": "TET4" if order == 1 else "TET10",
+        "nodes": int(len(points)),
+        "elements": int(len(cells)),
+        "fibres": int(len(kept)),
+        "fibres_dropped": int(len(offsets) - 1 - len(kept)),
+        "fibres_shrunk": int(shrunk.sum()),
+        "fibres_settled_at_sides": settled,
+        "smallest_diameter": float(2 * radii.min()),
+        "min_diameter": min_diameter,
+        "resolve": resolve,
+        **shift_info,
+        "volume_fraction": float(vol[material == 1].sum() / vol.sum()),
+        "quality_min": float(quality.min()),
+        "quality_p1": float(np.percentile(quality, 1)),
+        "quality_below_0.1": int((quality < 0.1).sum()),
+        "diameter": d,
+        "size": size,
+        "sections": sections,
+        "gap": gap,
+        "optimize": bool(optimize),
+        "spacing": [sz, sy, sx],
+        "origin": [oz, oy, ox],
+        "seconds": {key: round(v, 2) for key, v in timing.items()},
+        "periodic": bool(periodic),
+        **periodic_info,
+    }
+    if pair_array is not None:
+        info["periodic_pairs"] = int(len(pair_array))
+    fibre_ids = np.where(local >= 0, kept[np.maximum(local, 0)], -1).astype(np.int32)
+    return FeMesh(
+        points, cells.astype(np.int32), material, fibre_ids, direction, info, info["ele_type"],
+        pair_array,
+    )  # fmt: skip
+
+
+def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
+    """Declare the surfaces on the sides ``x = x0`` and ``y = y0`` periodic copies of their
+    translates on ``x = x1`` and ``y = y1``. Returns ``(slave surface, axis)``."""
+    x0, x1, y0, y1 = bounds
+    scale = max(x1 - x0, y1 - y0)
+    tol = 1e-6 * scale
+    side: dict[str, list] = {k: [] for k in ("x0", "x1", "y0", "y1")}
+    for _, tag in gmsh.model.getEntities(2):
+        bx = np.array(gmsh.model.getBoundingBox(2, tag))
+        com = np.array(occ.getCenterOfMass(2, tag))
+        area = occ.getMass(2, tag)
+        for key, axis, value in (("x0", 0, x0), ("x1", 0, x1), ("y0", 1, y0), ("y1", 1, y1)):
+            lo, hi = bx[axis], bx[axis + 3]
+            if abs(lo - value) < 1e3 * tol and abs(hi - value) < 1e3 * tol:
+                side[key].append((tag, com, area, bx))
+    slaves = []
+    for axis, (lo, hi, shift) in enumerate((("x0", "x1", x1 - x0), ("y0", "y1", y1 - y0))):
+        move = np.zeros(3)
+        move[axis] = shift
+        masters = side[hi]
+        taken: set[int] = set()
+        for tag, com, area, bx in side[lo]:
+            # the translate of the face on the far side: the same extent and nearly the
+            # same area (OpenCASCADE cuts the two sides independently: a few parts in
+            # ten thousand apart), the nearest centre first
+            best, best_d = None, np.inf
+            for m, c, a, mb in masters:
+                if m in taken:
+                    continue
+                ext = np.abs(np.r_[mb[:3] - move - bx[:3], mb[3:] - move - bx[3:]]).max()
+                if ext > 1e-2 * scale or abs(a - area) > 1e-2 * area + 1e-6 * scale**2:
+                    continue
+                dist = np.linalg.norm(c - move - com)
+                if dist < best_d:
+                    best, best_d = m, dist
+            if best is None or best_d > 1e-2 * scale:
+                bb = [round(v, 2) for v in bx]
+                raise RuntimeError(
+                    f"no periodic partner for surface {tag} on side {lo} (centre "
+                    f"{np.round(com, 2).tolist()}, area {area:.3g}, box {bb}). The geometry "
+                    "of the two sides differs there; a different section spacing or gap "
+                    "usually avoids it."
+                )
+            taken.add(best)
+            t = np.eye(4)
+            t[axis, 3] = -shift  # master (far side) to slave (near side)
+            gmsh.model.mesh.setPeriodic(2, [tag], [best], t.ravel().tolist())
+            slaves.append((tag, axis))
+    return slaves
+
+
+def _volumes(p: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Signed volumes of tetrahedra (their first four nodes)."""
+    a = p[cells[:, 0]]
+    return (
+        np.einsum("ij,ij->i", np.cross(p[cells[:, 1]] - a, p[cells[:, 2]] - a), p[cells[:, 3]] - a)
+        / 6.0
+    )

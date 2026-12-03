@@ -47,3 +47,40 @@ One value per voxel (VTK cell data), any number of named arrays of the same shap
 map one to one, VTK X = `x`, Y = `y`, Z = `z`. VTK draws Y upwards, so slices appear flipped
 vertically against an image viewer; rotate 180 degrees about X in ParaView to match.
 `spacing` and `origin` are given in array-axis order `(z, y, x)`.
+
+## Saving a whole session
+
+In the viewer, **Export → Scene** (Ctrl+S) writes the whole session to one file, and
+**File → Import scene** (Ctrl+O) opens it again, replacing what is open. The session
+includes:
+
+- the volume itself (its voxels)
+- the voxel spacing
+- the display window, the slices shown and which of them are drawn
+- the regions of interest, with their colours and visibility
+- every result in the Results panel, in order
+
+Saving asks whether to compress the volume: a compressed scene is smaller but slower to
+save and open. The results are always compressed.
+
+A scene (`.inscene`) is a zip archive:
+
+| Entry | Content |
+|---|---|
+| `scene.json` | format and version; the volume's shape and dtype; spacing; display; regions; the list of results |
+| `volume.npy` | the volume (`numpy.save`) |
+| `results/000.npz`, … | one file per result, as Export → Selected result writes it |
+
+It can be read without the viewer:
+
+```python
+import json, zipfile, numpy as np
+
+with zipfile.ZipFile("session.inscene") as zf:
+    meta = json.loads(zf.read("scene.json"))
+    with zf.open("volume.npy") as f:
+        volume = np.load(f)
+```
+
+`inspection.gui.scene_io.save_scene(path, state)` and `load_scene(path)` do the same in
+code. A result taken out of the archive opens with File → Import results.

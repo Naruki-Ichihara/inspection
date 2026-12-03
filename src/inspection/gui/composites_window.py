@@ -57,9 +57,16 @@ from PySide6.QtWidgets import (
 
 from inspection.gui import figstyle as fs
 from inspection.gui.plotpanel import PlotPanel
+from inspection.gui.results import ResultLayer
 from inspection.gui.state import ViewerState
 from inspection.gui.worker import start_read
-from inspection.plugin.composites import compressive_strength, elastic, gkm, nsm, shear
+from inspection.plugin.composites import (
+    compressive_strength,
+    elastic,
+    gkm,
+    nsm,
+    shear,
+)
 from inspection.plugin.composites import material as M
 
 __all__ = ["CompositesWindow"]
@@ -150,7 +157,7 @@ class _Source(QGroupBox):
         current = self.layer()
         self.result.clear()
         for r in self.state.results:
-            if self.needs(r):
+            if isinstance(r, ResultLayer) and self.needs(r):
                 self.result.addItem(_swatch(r.color), r.name, r)
         if current is not None:
             i = self.result.findText(current.name)
@@ -386,8 +393,7 @@ class ElasticTab(QWidget):
         sf.addRow("Std of tilt in y", self.std_y)
         sf.addRow(
             QLabel(
-                f"<span style='color:gray'>Gaussian tilts about z, "
-                f"{_SAMPLES:,} directions</span>"
+                f"<span style='color:gray'>Gaussian tilts about z, {_SAMPLES:,} directions</span>"
             )
         )
         self.min_aniso = _spin(0.0, 1.0, 0.0, 2)

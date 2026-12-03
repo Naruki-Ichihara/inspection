@@ -62,3 +62,14 @@ def test_volume_and_controls(window):
     window.panel.checks[1].setChecked(False)
     assert not view.slices[1].GetVisibility()
     assert view.slices[0].GetVisibility()
+
+
+def test_histograms_open_on_screen(window):
+    # beside a window at the right edge of its screen, the plot window must be pulled
+    # back on screen instead of opening out of sight
+    area = window.screen().availableGeometry()
+    window.resize(800, 600)
+    window.move(area.right() - 820, area.top() + 10)
+    g = window.data().frameGeometry()  # placed when created; not shown
+    assert area.left() <= g.left() and g.right() <= area.right()
+    assert area.top() <= g.top() and g.bottom() <= area.bottom()

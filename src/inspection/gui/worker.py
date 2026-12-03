@@ -54,8 +54,11 @@ class ReadWorker(QObject):
             self.done.emit(volume)
         finally:
             # end the worker's event loop from inside it: a quit() queued to the main
-            # thread would arrive only after the main thread has started waiting
-            QThread.currentThread().quit()
+            # thread would arrive only after the main thread has started waiting.
+            # Never quit the main thread (run() called directly): Qt would leave it
+            # flagged to quit, and every later local event loop would return at once.
+            if not QThread.isMainThread():
+                QThread.currentThread().quit()
 
 
 def start_read(

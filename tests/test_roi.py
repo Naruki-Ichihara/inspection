@@ -65,3 +65,36 @@ def test_rois_are_values():
     a = Box("a", z=(0, 1), y=(0, 1), x=(0, 1))
     assert a == Box("a", z=(0, 1), y=(0, 1), x=(0, 1))
     assert hash(a) == hash(Box("a", z=(0, 1), y=(0, 1), x=(0, 1)))
+
+
+def test_slices_along_any_axis():
+    vol = np.arange(10 * 30 * 30, dtype=float).reshape(10, 30, 30)
+    roi = Cylinder("c", axis=0, range=(2, 8), center=(15, 15), radius=10)
+    stack, mask = roi.slices(vol)  # along its axis: one cross-section
+    assert stack.shape == (6, 20, 20) and mask.shape == (20, 20)
+    np.testing.assert_array_equal(stack[0], vol[2, 5:25, 5:25])
+    stack, mask = roi.slices(vol, axis=1)  # along y: (y, z, x), a mask per slice
+    assert stack.shape == (20, 6, 20) and mask.shape == (20, 6, 20)
+    np.testing.assert_array_equal(stack[3], vol[2:8, 8, 5:25])
+    np.testing.assert_array_equal(mask[3], roi.mask(vol.shape)[:, 3, :])
+    assert mask[0].sum() < mask[10].sum()  # the circle is narrower near its edge
+    with pytest.raises(ValueError):
+        roi.slices(vol, axis=3)
+
+
+def test_round_trip_through_files(tmp_path):
+    from inspection.roi import from_dict, load_rois, save_rois, to_dict
+
+    rois = [
+        Box("b", z=(0, 4), y=(1, 5), x=(2, 6)),
+        Cylinder("c", axis=1, range=(2, 9), center=(3.5, 4.0), radius=2.5),
+        Prism("p", axis=2, range=(0, 3), vertices=((0, 0), (5, 0.5), (2, 4))),
+    ]
+    for r in rois:
+        assert from_dict(to_dict(r)) == r
+    path = tmp_path / "regions.json"
+    save_rois(path, rois, shape=(10, 20, 30))
+    back, shape = load_rois(path)
+    assert back == rois and shape == (10, 20, 30)
+    with pytest.raises(ValueError):
+        from_dict({"kind": "sphere", "name": "s"})

@@ -27,7 +27,7 @@ MODULES = [
     ("inspection.io", "Reading and writing"),
     ("inspection.structure_tensor", "Structure tensor"),
     ("inspection.orientation", "Orientation"),
-    ("inspection.segmentation", "Binarisation"),
+    ("inspection.segmentation", "Binarisation and splitting"),
     ("inspection.plugin.composites.elastic", "composites.elastic"),
     ("inspection.plugin.composites.material", "composites.material"),
     ("inspection.plugin.composites.shear", "composites.shear"),
@@ -36,6 +36,16 @@ MODULES = [
     ("inspection.plugin.composites.compressive_strength", "composites.compressive_strength"),
     ("inspection.plugin.composites.gkm", "composites.gkm"),
     ("inspection.plugin.composites.nsm", "composites.nsm"),
+    ("inspection.plugin.insegt.segmenter", "insegt.segmenter"),
+    ("inspection.plugin.insegt.features", "insegt.features"),
+    ("inspection.plugin.insegt.kmtree", "insegt.kmtree"),
+    ("inspection.plugin.insegt.propagation", "insegt.propagation"),
+    ("inspection.plugin.ud_fiber_track.pipeline", "ud_fiber_track.pipeline"),
+    ("inspection.plugin.ud_fiber_track.tracking", "ud_fiber_track.tracking"),
+    ("inspection.plugin.ud_fiber_track.modify", "ud_fiber_track.modify"),
+    ("inspection.plugin.ud_fiber_track.reconstruct", "ud_fiber_track.reconstruct"),
+    ("inspection.plugin.ud_fiber_track.mesh", "ud_fiber_track.mesh"),
+    ("inspection.plugin.ud_fiber_track.periodic", "ud_fiber_track.periodic"),
 ]
 NUMPY_SECTIONS = {"Parameters", "Returns", "Raises", "Examples", "Notes", "See Also"}
 

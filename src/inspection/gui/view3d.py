@@ -211,6 +211,28 @@ class Viewer3D(QWidget):
             self._roi_actors.append(actor)
         self.plotter.render()
 
+    def set_lines(self, items: list[tuple[object, float]]) -> None:
+        """Draw centre lines: ``(poly data with RGB cell colours, opacity)`` per result."""
+        for actor in getattr(self, "_line_actors", []):
+            self.plotter.renderer.RemoveActor(actor)
+        self._line_actors = []
+        for data, opacity in items:
+            mapper = vtkPolyDataMapper()
+            mapper.SetInputData(data)
+            mapper.SetScalarModeToUseCellData()
+            mapper.SetColorModeToDirectScalars()
+            mapper.ScalarVisibilityOn()
+            actor = vtkActor()
+            actor.SetMapper(mapper)
+            prop = actor.GetProperty()
+            prop.SetLineWidth(2.0)
+            prop.SetOpacity(opacity)
+            prop.LightingOff()
+            actor.PickableOff()
+            self.plotter.renderer.AddActor(actor)
+            self._line_actors.append(actor)
+        self.plotter.render()
+
     def close(self) -> bool:
         self.plotter.close()
         return super().close()

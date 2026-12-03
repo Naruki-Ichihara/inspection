@@ -77,8 +77,7 @@ def test_orientation_run_joins_results_and_overlays(qtbot, window):
 
 def test_data_window_plots_every_kind(qtbot, window):
     window.state.results.append(_orientation(qtbot, window))
-    window.show_data()
-    dw = window.data_window
+    dw = window.data()  # not shown: nothing appears on screen
     for kind in ("hist1d", "tilt2d", "rose", "pole"):
         dw.kind.setCurrentIndex(dw.kind.findData(kind))
         dw.redraw()
@@ -95,8 +94,7 @@ def test_composites_runs(qtbot, window, monkeypatch):
             cwmod.QMessageBox, kind, staticmethod(lambda *a, k=kind: messages.append((k, a[2])))
         )
     window.state.results.append(_orientation(qtbot, window))
-    window.show_composites()
-    cw = window.composites_window
+    cw = window.composites()  # not shown
 
     def run(tab):
         tab.run()

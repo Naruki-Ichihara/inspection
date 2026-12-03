@@ -13,6 +13,18 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'InSegt (plugin)',
+      collapsed: false,
+      items: ['guides/insegt'],
+    },
+    {
+      type: 'category',
+      label: 'UD fibre tracking (plugin)',
+      collapsed: false,
+      items: ['guides/ud-fibre-tracking'],
+    },
+    {
+      type: 'category',
       label: 'Composites (plugin)',
       collapsed: false,
       items: [

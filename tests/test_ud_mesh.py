@@ -1,0 +1,245 @@
+"""Finite-element mesh of UD fibres (gmsh): conformity, volume, materials, files."""
+
+from collections import Counter
+
+import numpy as np
+import pytest
+
+pytest.importorskip("gmsh")
+
+from inspection.plugin.ud_fiber_track.mesh import FeMesh, fibre_mesh  # noqa: E402
+
+N, H, W = 30, 36, 36
+
+
+def lines(extra=None):
+    """A 3 x 3 grid of fibres along z, 12 px apart and slightly tilted; ``extra`` adds
+    lines ``(row0, col0, d_row, d_col)``."""
+    k = np.arange(N) + 0.5
+    out = [
+        np.column_stack([k, 6 + 12 * i + 0.02 * k, 6 + 12 * j - 0.01 * k])
+        for i in range(3)
+        for j in range(3)
+    ]
+    for r0, c0, dr, dc in extra or []:
+        out.append(np.column_stack([k, r0 + dr * k, c0 + dc * k]))
+    c = np.vstack(out)
+    return c, np.arange(0, len(c) + 1, N)
+
+
+def faces(cells):
+    f = np.vstack([cells[:, list(q)] for q in ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))])
+    return np.unique(np.sort(f, axis=1), axis=0, return_counts=True)
+
+
+def volumes(points, cells):
+    a = points[cells[:, 0]]
+    b, c, d = points[cells[:, 1]] - a, points[cells[:, 2]] - a, points[cells[:, 3]] - a
+    return np.einsum("ij,ij->i", np.cross(b, c), d) / 6
+
+
+def check_conforming(m, box):
+    """Every face is shared by two elements, or lies on the box; the volume is the box's."""
+    assert np.array_equal(np.unique(m.cells), np.arange(m.n_nodes))  # no orphan nodes
+    corners = m.cells[:, :4]
+    face, count = faces(corners)
+    assert set(Counter(count.tolist())) <= {1, 2}
+    p = m.points[face[count == 1]]
+    on = np.zeros(len(p), bool)
+    for axis, (lo, hi) in enumerate(box):
+        on |= np.isclose(p[..., axis], lo).all(1) | np.isclose(p[..., axis], hi).all(1)
+    assert on.all()
+    vol = volumes(m.points, corners)
+    assert (vol > 0).all()
+    (x0, x1), (y0, y1), (z0, z1) = box
+    assert vol.sum() == pytest.approx((x1 - x0) * (y1 - y0) * (z1 - z0), rel=1e-6)
+
+
+@pytest.fixture(scope="module")
+def mesh():
+    c, o = lines()
+    return fibre_mesh(c, o, (N, H, W), 8.0, size=3.0, optimize=False,
+                      spacing=(2.0, 0.5, 0.5), origin=(10, 0, 0))  # fmt: skip
+
+
+def test_mesh_is_conforming_and_fills_the_box(mesh):
+    m = mesh
+    assert m.ele_type == "TET4" and m.cells.shape[1] == 4 and m.cells.dtype == np.int32
+    check_conforming(m, ((0, W * 0.5), (0, H * 0.5), (20.0, 20.0 + 2.0 * N)))
+    assert set(np.unique(m.fibre)) == {-1, *range(9)}
+    assert (m.material == (m.fibre >= 0)).all()
+    vf = 9 * np.pi * 16 / (H * W)  # nine disks of diameter 8 px in the cross-section
+    # the surfaces are faceted (inscribed): a few percent less
+    assert vf * 0.94 < m.info["volume_fraction"] < vf
+    d = m.direction[m.material == 1]
+    np.testing.assert_allclose(np.linalg.norm(d, axis=1), 1.0, rtol=1e-5)
+    assert (d[:, 2] > 0.99).all() and not m.direction[m.material == 0].any()
+    assert m.info["fibres_dropped"] == 0 and m.info["quality_min"] > 0
+
+
+def test_close_fibres_are_shrunk_and_crossing_lines_dropped():
+    # a tenth line runs through fibre 4 (the centre): it cannot be meshed
+    c, o = lines(extra=[(18.5, 18.0, 0.0, 0.0)])
+    m = fibre_mesh(c, o, (N, H, W), 12.0, size=4.0, gap=1.0, optimize=False,
+                   resolve="shrink", min_diameter=6.0)  # fmt: skip
+    assert m.info["fibres_dropped"] == 1 and m.info["fibres"] == 9
+    assert m.info["fibres_shrunk"] == 9  # 12 px apart: they would touch
+    # 11 px where only the gap counts; settling the fibres that graze the sides (6 px from
+    # them, radius 6) brings some closer still
+    assert 6.0 <= m.info["smallest_diameter"] <= 11.0 + 1e-6
+    check_conforming(m, ((0, W), (0, H), (0, N)))
+
+
+def test_quadratic_elements():
+    c, o = lines()
+    m = fibre_mesh(c, o, (N, H, W), 8.0, size=4.0, order=2, optimize=False)
+    assert m.ele_type == "TET10" and m.cells.shape[1] == 10
+    assert (volumes(m.points, m.cells[:, :4]) > 0).all()
+    # VTK order: node 4 on edge 0-1, 5 on 1-2, 6 on 0-2, 7 on 0-3, 8 on 1-3, 9 on 2-3
+    p = m.points
+    edges = ((0, 1), (1, 2), (0, 2), (0, 3), (1, 3), (2, 3))
+    for node, (i, j) in zip(range(4, 10), edges, strict=True):
+        mid = 0.5 * (p[m.cells[:, i]] + p[m.cells[:, j]])
+        edge = np.linalg.norm(p[m.cells[:, i]] - p[m.cells[:, j]], axis=1)
+        # straight edges have their node at the midpoint; curved ones (on a fibre) near it
+        assert (np.linalg.norm(p[m.cells[:, node]] - mid, axis=1) < 0.25 * edge).all()
+
+
+def test_files_and_sections(mesh, tmp_path):
+    m = mesh
+    path = m.save(tmp_path / "mesh")
+    assert path.suffix == ".npz"
+    back = FeMesh.load(path)
+    np.testing.assert_array_equal(back.cells, m.cells)
+    assert back.ele_type == "TET4" and back.info == m.info
+    with np.load(path) as f:  # what FEAX takes: Mesh(points, cells, ele_type)
+        assert str(f["ele_type"]) == "TET4" and f["cells"].shape[1] == 4
+    polys, mat = m.section(20.0 + N)  # the middle height
+    assert polys.shape[1:] == (4, 2) and len(mat) == len(polys)
+    assert set(np.unique(mat)) == {0, 1}
+    corners = (~np.isnan(polys[..., 0])).sum(axis=1)
+    assert set(np.unique(corners)) <= {3, 4}
+    pv = pytest.importorskip("pyvista")
+    grid = pv.read(m.save_vtu(tmp_path / "mesh"))
+    assert grid.n_cells == m.n_elements and "material" in grid.cell_data
+
+
+def test_bad_settings():
+    c, o = lines()
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 0.0)
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 8.0, order=3)
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 8.0, spacing=(1.0, 1.0, 2.0))
+
+
+def test_periodic_mesh_matches_opposite_sides(tmp_path):
+    c, o = lines()
+    c[:, 1:] += np.array([-5.0, 3.0])  # the grid shifted: fibres cross the sides
+    m = fibre_mesh(c, o, (N, H, W), 8.0, size=3.0, optimize=False, periodic=True)
+    assert m.info["periodic"] and m.info["periodic_pairs"] == len(m.periodic) > 0
+    check_conforming(m, ((0, W), (0, H), (0, N)))
+    p, q = m.points, m.periodic
+    for axis, period in ((0, W), (1, H)):
+        s = q[q[:, 2] == axis]
+        shift = np.zeros(3)
+        shift[axis] = period
+        # each node on the near side is its partner on the far side, translated
+        np.testing.assert_allclose(p[s[:, 0]] - shift, p[s[:, 1]], atol=1e-9)
+        near = np.flatnonzero(np.isclose(p[:, axis], 0.0))
+        assert set(near) == set(s[:, 1])
+    # the fibres cut by a side are the same on the opposite one: equal fibre area
+    for axis, period in ((0, W), (1, H)):
+        polys = {}
+        for value in (0.0, period):
+            corners = m.cells[:, :4]
+            on = np.isclose(p[corners][..., axis], value).sum(axis=1) == 3
+            polys[value] = int((m.material[on] == 1).sum())
+        assert polys[0.0] == polys[period] > 0
+    back = FeMesh.load(m.save(tmp_path / "periodic"))
+    np.testing.assert_array_equal(back.periodic, m.periodic)
+
+
+def test_periodic_lines_are_continuous_across_the_seams():
+    from inspection.plugin.ud_fiber_track.periodic import helmholtz_periodic, periodic_lines
+
+    # Helmholtz on a periodic grid: a constant stays, the mean is kept, waves are damped
+    f = np.random.default_rng(0).normal(size=(16, 20))
+    u = helmholtz_periodic(f, 2.0, (1.0, 1.0))
+    assert u.mean() == pytest.approx(f.mean()) and u.std() < f.std()
+    np.testing.assert_allclose(helmholtz_periodic(np.full((8, 8), 3.0), 5.0, (1, 1)), 3.0)
+    # two fibres facing each other across the seam x = 0 = W drift apart (opposite
+    # directions); a third far inside drifts too
+    z = np.arange(21, dtype=float)
+    a = np.column_stack([np.full(21, 20.0), 2.0 + 0.1 * (z - 10)])
+    b = np.column_stack([np.full(21, 20.0), 58.0 - 0.1 * (z - 10)])
+    inner = np.column_stack([np.full(21, 20.0), 30.0 + 0.1 * (z - 10)])
+    out, info = periodic_lines(np.stack([a, b, inner]), z, (21, 40, 60), 4.0)
+    # near the seam both now move together (their relative motion shrinks a lot)
+    before = np.ptp(a[:, 1] - b[:, 1])
+    after = np.ptp(out[0, :, 1] - out[1, :, 1])
+    assert after < 0.2 * before
+    np.testing.assert_allclose(out[2], inner)  # far inside: unchanged
+    np.testing.assert_allclose(out[:, 10], np.stack([a, b, inner])[:, 10])  # base kept
+    assert info["periodic_fibres_blended"] == 2
+
+
+def test_fibres_that_would_shrink_below_the_minimum_are_dropped():
+    c, o = lines()  # 12 px apart: diameter 12 with a gap of 1 needs 11 (92 %)
+    m = fibre_mesh(c, o, (N, H, W), 12.0, size=4.0, gap=1.0, min_diameter=0.95 * 12,
+                   optimize=False, resolve="shrink")  # fmt: skip
+    assert m.info["fibres_dropped"] > 0 and m.info["min_diameter"] == pytest.approx(11.4)
+    assert m.info["smallest_diameter"] >= 11.4 - 1e-9
+    check_conforming(m, ((0, W), (0, H), (0, N)))
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 12.0, min_diameter=13.0)
+
+
+def test_close_fibres_are_shifted_apart_keeping_their_diameter():
+    from inspection.plugin.ud_fiber_track.mesh import _shift_apart
+
+    c, o = lines()  # 12 px apart: diameter 12 with a gap of 1 needs 13
+    m = fibre_mesh(c, o, (N, H, W), 12.0, size=4.0, gap=1.0, optimize=False)
+    i = m.info
+    assert i["resolve"] == "shift" and i["fibres_dropped"] == 0 and i["fibres_shrunk"] == 0
+    assert i["fibres_shifted"] > 0 and i["shift_max"] > 0.4
+    assert i["smallest_diameter"] == pytest.approx(12.0)
+    check_conforming(m, ((0, W), (0, H), (0, N)))
+    # the relaxation itself: every pair apart in every section, smooth along z
+    z = np.arange(0.0, N + 1, 3.0)
+    k = z[None, :, None]
+    grid = np.array([[6 + 12 * i, 6 + 12 * j] for i in range(3) for j in range(3)], float)
+    cc = grid[:, None, :] + 0.0 * k
+    moved, still = _shift_apart(cc, 12.0, 1.0)
+    assert len(still) == 0
+    for j in range(len(z)):
+        dist = np.hypot(*(moved[:, None, j] - moved[None, :, j]).transpose(2, 0, 1))
+        assert dist[np.triu_indices(9, 1)].min() >= 13.0 - 1e-6
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 12.0, resolve="squash")
+
+
+def test_fibres_never_graze_a_side():
+    from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides
+
+    z = np.arange(11)
+    # one fibre drifting across the side x = 0 (it grazes it halfway), one far inside
+    drift = np.column_stack([np.full(11, 20.0), 6.0 - 0.8 * z])
+    inside = np.column_stack([np.full(11, 20.0), 20.0 + 0 * z])
+    c = np.stack([drift, inside]).astype(float)
+    radii = np.array([4.0, 4.0])
+    out, moved = _settle_at_sides(c, radii, 40.0, 40.0, 0.8)
+    assert moved == 1
+    np.testing.assert_array_equal(out[1], c[1])
+    gap = np.abs(out[0, :, 1] - 4.0)  # distance from x = 0 to the radius
+    assert gap.min() >= 0.8 - 1e-9
+    # periodic: a fibre and its copy one period away settle alike, clear of the seam
+    out_p, _ = _settle_at_sides(c, radii, 40.0, 40.0, 0.8, periodic=True)
+    far = c.copy()
+    far[:, :, 1] += 40.0
+    out_f, _ = _settle_at_sides(far, radii, 40.0, 40.0, 0.8, periodic=True)
+    np.testing.assert_allclose(out_f - [0.0, 40.0], out_p, atol=1e-9)
+    m = np.mod(out_p[0, :, 1], 40.0)
+    seam = np.minimum(m, 40.0 - m)
+    assert np.abs(seam - 4.0).min() >= 0.8 - 1e-9

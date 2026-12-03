@@ -48,6 +48,9 @@ gui = [
     "pyvistaqt",
     "matplotlib",
 ]
+mesh = [
+    "gmsh",  # finite-element meshes of UD fibres (GPL)
+]
 
 [project.scripts]
 inspection-gui = "inspection.gui:main"

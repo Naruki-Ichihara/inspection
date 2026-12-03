@@ -126,6 +126,13 @@ class SliceView(QWidget):
         self.drawing = False
         self._style = _pan_style(self)  # kept: VTK holds the observers weakly
         self.plotter.interactor.SetInteractorStyle(self._style)
+        if self.plotter.iren is not None:
+            # pyvista re-applies its own style (a rotating trackball) through
+            # update_style(), e.g. on every left double click (chart toggling): register
+            # ours as its style so that it is the one re-applied
+            self.plotter.iren.style = self._style
+            # and drop its key bindings: 'v' turns the camera isometric, 'q' closes
+            self.plotter.iren.clear_key_event_callbacks()
         # slice position: first slice at the top
         self.slider = QSlider(Qt.Orientation.Vertical)
         self.slider.setInvertedAppearance(True)

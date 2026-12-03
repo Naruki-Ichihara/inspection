@@ -2,7 +2,11 @@
 
 Each entry is one run (its parameters are kept with it); tick it to draw its map over the
 slices. The selected entry shows which map is drawn, its colour map and range, the
-opacity, the statistics of every map and the parameters of the run.
+opacity, the statistics of every map and the parameters of the run. A segmentation
+(:class:`~inspection.gui.results.LabelLayer`) is drawn in its class colours; its
+statistics are the voxels of each class. Separate objects
+(:class:`~inspection.gui.results.ObjectLayer`) are drawn in cycling colours; their
+statistics are the number of objects and their sizes.
 """
 
 from __future__ import annotations
@@ -28,12 +32,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from inspection.gui.results import COLORMAPS, LABELS, ResultLayer, default_range
+from inspection.gui.results import (
+    COLORMAPS,
+    LABELS,
+    OBJECT_COLORS,
+    LabelLayer,
+    ObjectLayer,
+    ResultLayer,
+    default_range,
+)
 from inspection.gui.state import ViewerState
 
 __all__ = ["ResultsPanel"]
 
 _STATS = ("mean", "std", "p5", "p50", "p95")
+_CLASS_STATS = ("voxels", "fraction")
 
 
 def _colorbar(cmap: str, width: int = 220, height: int = 12) -> QPixmap:
@@ -46,10 +59,20 @@ def _colorbar(cmap: str, width: int = 220, height: int = 12) -> QPixmap:
     return QPixmap.fromImage(q)
 
 
+def _class_bar(colors: list[str], width: int = 220, height: int = 12) -> QPixmap:
+    """The class colours side by side."""
+    rgb = [[int(c.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4)] for c in colors]
+    cols = np.array(rgb, np.uint8)[np.arange(width) * len(colors) // width]
+    img = np.ascontiguousarray(np.repeat(cols[None], height, axis=0))
+    q = QImage(img.data, width, height, 3 * width, QImage.Format.Format_RGB888).copy()
+    return QPixmap.fromImage(q)
+
+
 class ResultsPanel(QWidget):
     """Lists ``state.results``; emits ``displayChanged`` when what is drawn changes."""
 
     displayChanged = Signal()
+    exportRequested = Signal()
 
     def __init__(self, state: ViewerState, parent: QWidget | None = None):
         super().__init__(parent)
@@ -62,6 +85,9 @@ class ResultsPanel(QWidget):
         self.list.currentItemChanged.connect(lambda *_: self.show_selected())
         self.delete_button = QPushButton("Delete")
         self.delete_button.clicked.connect(self.delete_selected)
+        self.export_button = QPushButton("Export...")
+        self.export_button.setToolTip("Save the selected result to a file (.npz)")
+        self.export_button.clicked.connect(self.exportRequested)
 
         # display of the selected result
         self.output = QComboBox()
@@ -75,7 +101,7 @@ class ResultsPanel(QWidget):
             s.setDecimals(2)
             s.setKeyboardTracking(False)
             s.valueChanged.connect(self._look_changed)
-        auto = QPushButton("Auto")
+        auto = self._auto = QPushButton("Auto")
         auto.clicked.connect(self._auto_range)
         self.opacity = QSlider(Qt.Orientation.Horizontal)
         self.opacity.setRange(0, 100)
@@ -109,7 +135,10 @@ class ResultsPanel(QWidget):
         runs = QGroupBox("Runs")
         rv = QVBoxLayout(runs)
         rv.addWidget(self.list)
-        rv.addWidget(self.delete_button)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.export_button)
+        buttons.addWidget(self.delete_button)
+        rv.addLayout(buttons)
         layout = QVBoxLayout(self)
         layout.addWidget(runs, 1)
         layout.addWidget(self.display_box)
@@ -118,7 +147,11 @@ class ResultsPanel(QWidget):
 
     # --- reading the state ------------------------------------------------------------
 
-    def _current(self) -> ResultLayer | None:
+    def current(self) -> ResultLayer | LabelLayer | ObjectLayer | None:
+        """The selected result."""
+        return self._current()
+
+    def _current(self) -> ResultLayer | LabelLayer | ObjectLayer | None:
         i = (
             self.list.indexOfTopLevelItem(self.list.currentItem())
             if self.list.currentItem()
@@ -151,7 +184,7 @@ class ResultsPanel(QWidget):
     def show_selected(self) -> None:
         layer = self._current()
         has = layer is not None
-        for w in (self.display_box, self.stats_box, self.delete_button):
+        for w in (self.display_box, self.stats_box, self.delete_button, self.export_button):
             w.setEnabled(has)
         widgets = (self.output, self.cmap, self.lo, self.hi, self.opacity)
         for w in widgets:
@@ -163,6 +196,17 @@ class ResultsPanel(QWidget):
                 self.details.setText("")
                 self.bar.clear()
                 return
+            labels = isinstance(layer, (LabelLayer, ObjectLayer))
+            for w in (self.cmap, self.lo, self.hi, self._auto):
+                w.setEnabled(not labels)
+            if isinstance(layer, LabelLayer):
+                self._show_labels(layer)
+                return
+            if isinstance(layer, ObjectLayer):
+                self._show_objects(layer)
+                return
+            self.table.setColumnCount(len(_STATS))
+            self.table.setHorizontalHeaderLabels(_STATS)
             for name in layer.maps.maps:
                 self.output.addItem(LABELS[name], name)
             self.output.setCurrentIndex(list(layer.maps.maps).index(layer.output))
@@ -184,6 +228,49 @@ class ResultsPanel(QWidget):
         finally:
             for w in widgets:
                 w.blockSignals(False)
+
+    def _show_labels(self, layer: LabelLayer) -> None:
+        self.output.addItem("Classes", "labels")
+        self.opacity.setValue(round(layer.opacity * 100))
+        self.bar.setPixmap(_class_bar(layer.colors))
+        self.table.setColumnCount(len(_CLASS_STATS))
+        self.table.setHorizontalHeaderLabels(_CLASS_STATS)
+        self.table.setRowCount(len(layer.stats))
+        for r, st in enumerate(layer.stats.values()):
+            self.table.setItem(r, 0, QTableWidgetItem(f"{st['count']:,}"))
+            self.table.setItem(r, 1, QTableWidgetItem(f"{st['fraction']:.4f}"))
+        self.table.setVerticalHeaderLabels(list(layer.stats))
+        p = layer.params
+        total = sum(st["count"] for st in layer.stats.values())
+        text = f"Region: {layer.region}, {total:,} voxels labelled<br>"
+        if "annotated" in p:  # InSegt
+            text += (
+                f"InSegt, annotated slices {', '.join(str(i) for i in p['annotated'])} "
+                f"along {p['axis']}<br>"
+                f"σ = {', '.join(f'{v:g}' for v in p['sigmas'])}, tree {p['branching']}"
+                f"<sup>{p['layers']}</sup>, patch {p['patch_size']}"
+            )
+        elif p.get("reconstructed"):
+            text += f"Reconstructed from {p['source']}: cylinders of {p['diameter']:g} px" + (
+                f", {p['gap']:g} px apart at least" if p.get("gap") else ""
+            )
+        self.details.setText(text)
+
+    def _show_objects(self, layer: ObjectLayer) -> None:
+        self.output.addItem("Objects", "voxels")
+        if layer.lines is not None:
+            self.output.addItem("Centre lines (3D)", "lines")
+            self.output.setCurrentIndex(self.output.findData(layer.draw))
+        self.opacity.setValue(round(layer.opacity * 100))
+        self.bar.setPixmap(_class_bar(OBJECT_COLORS[:12]))
+        self.table.setColumnCount(len(_STATS))
+        self.table.setHorizontalHeaderLabels(_STATS)
+        self.table.setRowCount(len(layer.stats))
+        for r, st in enumerate(layer.stats.values()):
+            for c, key in enumerate(_STATS):
+                self.table.setItem(r, c, QTableWidgetItem(f"{st.get(key, np.nan):.4g}"))
+        self.table.setVerticalHeaderLabels(list(layer.stats))
+        self.details.setText(f"Region: {layer.region}, {layer.count:,} objects<br>{layer.summary}")
 
     @staticmethod
     def _describe(layer: ResultLayer) -> str:
@@ -208,7 +295,11 @@ class ResultsPanel(QWidget):
 
     def _output_changed(self) -> None:
         layer = self._current()
-        if layer is None or self.output.currentData() is None:
+        if layer is None or isinstance(layer, LabelLayer) or self.output.currentData() is None:
+            return
+        if isinstance(layer, ObjectLayer):
+            layer.draw = self.output.currentData()
+            self.displayChanged.emit()
             return
         layer.output = self.output.currentData()
         self.show_selected()
@@ -217,6 +308,10 @@ class ResultsPanel(QWidget):
     def _look_changed(self) -> None:
         layer = self._current()
         if layer is None:
+            return
+        if isinstance(layer, (LabelLayer, ObjectLayer)):
+            layer.opacity = self.opacity.value() / 100.0
+            self.displayChanged.emit()
             return
         lo, hi = self.lo.value(), self.hi.value()
         if hi > lo:
@@ -228,7 +323,7 @@ class ResultsPanel(QWidget):
 
     def _auto_range(self) -> None:
         layer = self._current()
-        if layer is None:
+        if layer is None or isinstance(layer, (LabelLayer, ObjectLayer)):
             return
         layer.ranges[layer.output] = default_range(layer.output, layer.stats[layer.output])
         self.show_selected()

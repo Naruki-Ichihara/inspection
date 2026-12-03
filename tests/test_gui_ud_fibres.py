@@ -1,0 +1,228 @@
+"""UD fibre tracking window: inputs, one run, the check, saving (off screen)."""
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pyvistaqt")
+pytest.importorskip("pytestqt")
+
+from inspection.gui.main_window import MainWindow  # noqa: E402
+from inspection.gui.results import ObjectLayer, ResultLayer, line_polydata  # noqa: E402
+from inspection.orientation import OrientationMaps  # noqa: E402
+from inspection.roi import Box  # noqa: E402
+
+N, SIZE = 30, 48
+CENTRES = ((12, 12), (12, 34), (34, 12), (34, 34))
+
+
+def disks():
+    """Four separate fibres along z (diameter 9), bright on a dark matrix; one is missing
+    in slices 14-15."""
+    yy, xx = np.mgrid[:SIZE, :SIZE] + 0.5
+    vol = np.full((N, SIZE, SIZE), 50.0)
+    for i, (cy, cx) in enumerate(CENTRES):
+        disk = (yy - cy) ** 2 + (xx - cx) ** 2 < 4.5**2
+        for k in range(N):
+            if not (i == 0 and k in (14, 15)):
+                vol[k][disk] = 200
+    vol += np.random.default_rng(0).normal(0, 8, vol.shape)
+    return np.clip(vol, 0, 255).astype(np.uint8)
+
+
+@pytest.fixture
+def setup(qtbot):
+    w = MainWindow(off_screen=True)
+    qtbot.addWidget(w)
+    vol = disks()
+    w.set_volume(vol)
+    s = w.state
+    s.rois.append(Box("box", z=(0, N), y=(0, SIZE), x=(0, SIZE)))
+    s.roi_visible.append(True)
+    s.roi_colors.append("#E69F00")
+    w.roi_panel.sync()
+    ow = w.otsu()
+    with qtbot.waitSignal(ow.resultReady, timeout=30000):
+        ow.apply()
+    qtbot.waitUntil(lambda: ow._thread is None)
+    uw = w.ud_fibres()  # created, not shown
+    uw.diameter.setValue(9.0)
+    yield w, uw, vol
+    uw.close()
+    ow.close()
+    w.close()
+
+
+def run(uw, qtbot):
+    uw.apply()
+    qtbot.waitUntil(lambda: uw._thread is None and uw.result is not None, timeout=30000)
+    return uw.result
+
+
+def test_menu(setup):
+    w, _, _ = setup
+    names = [a.text() for a in w.analysis_menu.actions()]
+    assert "&UD fibre tracking" in names and not hasattr(w, "fibre_menu")
+    assert [a.text() for a in w.ud_menu.actions()] == [
+        "&Track...", "&Reconstruct binarized image...", "Generate FE &mesh...",
+    ]  # fmt: skip
+
+
+def test_inputs(setup):
+    w, uw, _ = setup
+    assert uw.source.count() == 1 and uw.source.currentText() == "Otsu · box"
+    assert not uw.fibre_class.isEnabled()  # objects: no class to choose
+    assert uw.stack.shape == (N, SIZE, SIZE) and uw.objects.shape == (N, SIZE, SIZE)
+    assert uw.orientation.count() == 1 and uw.orientation.currentData() is None
+    assert uw.advanced.isChecked() is False
+    s = uw.settings()  # the advanced values left at their minimum follow from d
+    assert s.max_shift is None and s.bridge_distance is None and s.min_track is None
+    assert s.resolved().max_shift == pytest.approx(2.7)
+    uw.max_shift.setValue(2.0)
+    assert uw.settings().max_shift == 2.0
+    assert not uw.save_button.isEnabled() and uw.run_button.isEnabled()
+    assert "press Run" in uw.check_info.text()
+
+
+def test_estimate_diameter(setup):
+    _, uw, _ = setup
+    uw.estimate_diameter()
+    assert uw.diameter.value() == pytest.approx(22.0, abs=0.5)  # the spacing of the disks
+
+
+def test_run_check_and_save(setup, qtbot):
+    w, uw, _ = setup
+    r = run(uw, qtbot)
+    assert r.count == 4 and r.through == 4 and r.broken == 0  # the gap is bridged
+    text = uw.check_info.text()
+    assert "4 fibres" in text and "4 through all 30 slices" in text
+    assert "0.0 % of the cross-sections have no line" in text
+    assert "Tracked" in uw.log_info.text() and uw.save_button.isEnabled()
+    # the longitudinal section follows the click
+    uw._clicked(12.0, 30.0)
+    assert uw.point == (12.0, 30.0) and not uw.long_ok.path().isEmpty()
+    # settings changed after the run
+    uw.n_control.setValue(4)
+    assert uw.stale and "Run again" in uw.check_info.text()
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    fibres = w.state.results[-1]
+    assert isinstance(fibres, ObjectLayer) and fibres.name == "Fibres · box"
+    assert fibres.params["tracked"] and fibres.params["axis"] == "z"
+    assert fibres.params["diameter"] == 9.0 and fibres.draw == "lines"
+    points, offsets = fibres.lines
+    assert len(offsets) == 5 and points[0, 0] == pytest.approx(0.5)
+    assert fibres.labels.shape == (N, SIZE, SIZE) and fibres.count == 4
+    assert line_polydata(fibres, w.state.spacing).GetNumberOfLines() == 4
+    # tracked fibres are not offered as cross-sections
+    assert uw.source.count() == 1 and uw.layer is w.state.results[0]
+
+
+def test_orientation_and_vf_check(setup, qtbot):
+    w, uw, vol = setup
+    zeros = np.zeros(vol.shape, np.float32)  # fibres along z: no drift
+    maps = OrientationMaps(
+        tuple(slice(0, n) for n in vol.shape), {"theta": zeros, "phi": zeros},
+        np.ones(vol.shape, bool), np.array([1.0, 0, 0]), None, 1.0,
+    )  # fmt: skip
+    params = {"sigma": 1.0, "mode": "nearest", "reference": "mean"}
+    w.add_result(ResultLayer("Orientation · box", "box", params, maps))
+    assert uw.orientation.count() == 2
+    uw.orientation.setCurrentIndex(1)
+    uw.vf_source.setCurrentIndex(1)  # the same Otsu objects
+    assert uw.vf_binary is not None and not uw.legend.isHidden()
+    r = run(uw, qtbot)
+    assert r.through == 4 and uw.angles is not None
+    text = uw.check_info.text()
+    assert "0.0 % of the centres mismatch the orientation" in text
+    assert "Mean Vf difference" in text
+    uw._hovered(12.0, 12.0)
+    assert "Vf segmentation" in uw.readout.text()
+    assert not uw.vf_item.pixmap().isNull()
+
+
+def test_enforce_connection(setup, qtbot, tmp_path):
+    from inspection.gui.result_io import load_result, save_result
+
+    w, uw, vol = setup
+    uw.objects = uw.objects.copy()
+    uw.objects[14:, 6:19, 6:19] = 0  # the first fibre now ends in slice 13
+    r = run(uw, qtbot)
+    assert r.broken == 1 and r.count == 3 and not r.inferred.any()
+    uw.enforce.setChecked(True)
+    assert uw.settings().enforce and uw.stale
+    r = run(uw, qtbot)
+    assert r.broken == 0 and r.through == 4 and r.inferred.sum() == 16
+    assert "16 points inferred" in uw.check_info.text()
+    uw.slider.setValue(25)
+    assert not uw.inferred_marks.path().isEmpty()
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    fibres = w.state.results[-1]
+    assert fibres.inferred.sum() == 16
+    path = save_result(tmp_path / "f", fibres, vol.shape)
+    back, _ = load_result(path, vol.shape)
+    np.testing.assert_array_equal(back.inferred, fibres.inferred)
+
+
+def test_reconstruct_binarized_image(setup, qtbot):
+    from inspection.gui.results import LabelLayer
+
+    w, uw, _ = setup
+    run(uw, qtbot)
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    rw = w.reconstruct()  # created, not shown
+    assert rw.source.count() == 1 and rw.diameter.value() == 9.0  # from the fibres
+    assert rw.preview is not None and rw.preview.shape == (SIZE, SIZE)
+    assert "Fibre fraction of this slice" in rw.preview_info.text()
+    assert not rw.outline_item.pixmap().isNull()
+    # four disks of diameter 9: about pi 4.5^2 = 64 pixels each
+    assert 4 * 55 < (rw.preview > 0).sum() < 4 * 72
+    results = []
+    rw.resultReady.connect(results.append)
+    rw.apply()
+    qtbot.waitUntil(lambda: rw._thread is None and len(results) == 2, timeout=30000)
+    classes, fibres = results
+    assert isinstance(classes, LabelLayer) and classes.classes == ["Fibre", "Matrix"]
+    assert classes.labels.shape == (N, SIZE, SIZE) and set(np.unique(classes.labels)) == {1, 2}
+    assert isinstance(fibres, ObjectLayer) and fibres.count == 4
+    assert fibres.params["reconstructed"] and "volume fraction" in fibres.summary
+    # the reconstruction is not offered again as fibres to reconstruct
+    assert rw.source.count() == 1
+
+
+def test_generate_fe_mesh(setup, qtbot, tmp_path):
+    pytest.importorskip("gmsh")
+    from inspection.plugin.ud_fiber_track.mesh import FeMesh
+
+    w, uw, _ = setup
+    run(uw, qtbot)
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    mw = w.mesh()  # created, not shown
+    assert mw.source.count() == 1 and mw.diameter.value() == 9.0
+    assert mw.generate_button.isEnabled() and not mw.save_button.isEnabled()
+    assert mw.order.currentData() == 1 and mw.optimize.isChecked()
+    mw.size.setValue(3.0)
+    mw.optimize.setChecked(False)
+    mw.generate()
+    qtbot.waitUntil(lambda: mw._thread is None and mw.mesh is not None, timeout=60000)
+    m = mw.mesh
+    assert m.info["fibres"] == 4 and m.info["fibres_dropped"] == 0
+    assert m.points[:, 2].min() == pytest.approx(0.0, abs=1e-9)  # spacing 1
+    assert m.points[:, 2].max() == pytest.approx(float(N))
+    assert "tetrahedra" in mw.mesh_info.text() and mw.save_button.isEnabled()
+    assert not mw.fibre_item.path().isEmpty() and not mw.matrix_item.path().isEmpty()
+    mw.order.setCurrentIndex(1)
+    assert "Generate again" in mw.mesh_info.text()
+    back = FeMesh.load(mw.save_mesh(str(tmp_path / "m.npz")))
+    assert back.n_elements == m.n_elements
+    assert mw.save_mesh(str(tmp_path / "m.vtu")).endswith(".vtu")
+
+
+def test_volume_change_forgets_the_input(setup, qtbot):
+    w, uw, vol = setup
+    run(uw, qtbot)
+    w.set_volume(vol[:10])
+    assert uw.result is None and uw.source.count() == 0
+    assert not uw.run_button.isEnabled()

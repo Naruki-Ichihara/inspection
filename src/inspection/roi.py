@@ -34,12 +34,24 @@ Examples
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 
-__all__ = ["Box", "Cylinder", "Prism", "Roi", "in_plane_axes"]
+__all__ = [
+    "Box",
+    "Cylinder",
+    "Prism",
+    "Roi",
+    "from_dict",
+    "in_plane_axes",
+    "load_rois",
+    "save_rois",
+    "to_dict",
+]
 
 Range = tuple[int, int]
 
@@ -100,6 +112,21 @@ class Roi:
         """The region of ``volume``: a view of its bounding box and the mask over it."""
         b = self.bounds(volume.shape)
         return volume[b], self.mask(volume.shape)
+
+    def slices(self, volume: np.ndarray, axis: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """The region's slices normal to ``axis`` (default its own axis) and their mask.
+
+        Returns the stack ``(n, H, W)``, a view of the bounding box with ``axis`` moved
+        first, and its mask: the cross-section ``(H, W)`` along the region's own axis, or
+        ``(n, H, W)`` (a read-only view, one mask per slice) along another axis.
+        """
+        axis = self.axis if axis is None else int(axis)
+        if axis not in (0, 1, 2):
+            raise ValueError(f"axis must be 0, 1 or 2, got {axis}")
+        stack = np.moveaxis(volume[self.bounds(volume.shape)], axis, 0)
+        if axis == self.axis:
+            return stack, self.section(volume.shape)
+        return stack, np.moveaxis(self.mask(volume.shape), axis, 0)
 
     def voxel_count(self, shape: tuple[int, int, int]) -> int:
         """Number of voxels in the region."""
@@ -201,3 +228,55 @@ class Prism(Roi):
             for lo, hi in zip(wc[0::2], wc[1::2], strict=False):
                 out[i] |= (w >= lo) & (w < hi)
         return out
+
+
+# --- files --------------------------------------------------------------------------------
+
+_KINDS = {"box": Box, "cylinder": Cylinder, "prism": Prism}
+
+
+def to_dict(roi: Roi) -> dict:
+    """A region as plain data (JSON-ready): ``{"kind": ..., "name": ..., <fields>}``."""
+    kind = next(k for k, cls in _KINDS.items() if type(roi) is cls)
+    data = asdict(roi)
+    for key, value in data.items():
+        if isinstance(value, tuple):
+            data[key] = json.loads(json.dumps(value))  # nested tuples -> lists
+    return {"kind": kind, **data}
+
+
+def from_dict(data: dict) -> Roi:
+    """The region described by :func:`to_dict`'s output."""
+    data = dict(data)
+    kind = data.pop("kind", None)
+    if kind not in _KINDS:
+        raise ValueError(f"unknown region kind {kind!r}")
+    cls = _KINDS[kind]
+    fields = {}
+    for key, value in data.items():
+        if key == "vertices":
+            value = tuple(tuple(v) for v in value)
+        elif isinstance(value, list):
+            value = tuple(value)
+        fields[key] = value
+    return cls(**fields)
+
+
+def save_rois(path: str | Path, rois: list[Roi], shape: tuple[int, int, int] | None = None) -> None:
+    """Write regions to a JSON file; ``shape`` (the volume's, in voxels) is recorded."""
+    data = {
+        "format": "inspection-regions",
+        "version": 1,
+        "volume_shape": None if shape is None else [int(n) for n in shape],
+        "regions": [to_dict(r) for r in rois],
+    }
+    Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def load_rois(path: str | Path) -> tuple[list[Roi], tuple[int, int, int] | None]:
+    """Regions from a file written by :func:`save_rois`, and the volume shape recorded."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("format") != "inspection-regions":
+        raise ValueError(f"{path}: not a regions file")
+    shape = data.get("volume_shape")
+    return [from_dict(d) for d in data["regions"]], None if shape is None else tuple(shape)
