@@ -21,13 +21,14 @@ drift = drift_from_angles(theta, phi, offset=start)    # optional: an orientatio
 r = run(objects, Settings(diameter=10.2), drift)
 
 r.count, r.through, r.broken   # lines; through every slice; deleted as broken
+r.side_pieces                  # deleted as pieces stuck to a side
 r.centres, r.offsets           # centre lines: points (slice, row, column), split per line
 r.log                          # what each step did
 ```
 
 ## One run, set by the diameter
 
-`run` takes the fibres from cross-sections to fitted centre lines in eight steps, one of
+`run` takes the fibres from cross-sections to fitted centre lines in nine steps, one of
 them optional. Every
 distance follows from the fibre diameter `d`; `Settings` overrides any of them.
 
@@ -72,6 +73,13 @@ distance follows from the fibre diameter `d`; `Settings` overrides any of them.
    (`r.broken` counts them). The fibres run through the region, so such a line is not a
    whole fibre. Lines ending at a side of the region are kept: the fibre leaves there.
 
+   **Pieces stuck to a side** are deleted too (`pipeline.on_side`; `r.side_pieces`
+   counts them): lines that do not run through every slice and stay within a quarter
+   diameter of one side all along. They follow a fibre whose centre is on or beyond the
+   side: only the edge of its cross-section shows, its centroid is pulled inside, and
+   it is lost wherever that sliver is too thin, so the fibre comes out as a few pieces
+   at one place.
+
 | Setting | Default | Step |
 |---|---|---|
 | `diameter` | (required) | all |
@@ -87,14 +95,6 @@ distance follows from the fibre diameter `d`; `Settings` overrides any of them.
 | `mismatch` | 10° | realign |
 | `min_length` | 20 slices | remove |
 | `enforce` | off | close |
-
-On a unidirectional sample (192 slices, fibres about 10 px across, about 210 per slice;
-InSegt fibre cores split at 3 px), guided by the structure-tensor orientation
-(σ = 4), the run gave 203 fibres through all 192 slices and deleted 9 broken ones, in about 2 s.
-With **Enforce connection**, 208 ran through and 1 was deleted (stopped against a
-neighbour). Three ends were joined to later starts and four were
-carried to the boundary, adding 236 inferred points. The longest inferred stretch was
-90 slices, where the InSegt cores are missing.
 
 ## Tracking
 
@@ -156,8 +156,7 @@ binary = labels > 0
 volume_fraction(labels)
 ```
 
-Voxels are taken as cubes. The whole 192-slice sample region (about 230 fibres) takes
-under a second.
+Voxels are taken as cubes.
 
 ## A finite-element mesh
 
@@ -217,19 +216,6 @@ mesh = feax.Mesh(f["points"], f["cells"], str(f["ele_type"]))  # "TET4" or "TET1
 # material and direction are per-cell arrays in the order of cells
 ```
 
-On the unidirectional sample (194 slices, 182 lines from a new InSegt segmentation,
-including a region of strongly tilted fibres; `min_diameter` 0.5 d), the mesh took about
-2 min 45 s:
-geometry and fragments 20 s, meshing 60 s, optimisation 84 s.
-
-- **Size**: 401,070 nodes and 1,964,207 TET4 elements.
-- **Lines**: 178 meshed; 4 dropped as passing through another fibre.
-- **Fibres shrunk**: 136, to keep the gap (smallest diameter 7.3 px).
-- **Fibre volume fraction**: 0.475.
-- **Element quality**: gamma (1 for a regular tetrahedron) worst 0.022, and 1 % of the
-  elements below 0.51. 25 elements fall below 0.1, all in the thin gaps between close
-  fibres. Scaled Jacobian: worst 0.035; aspect ratio: median 1.43, 99 % below 2.2.
-
 ### Periodic morphology and mesh
 
 `fibre_mesh(..., periodic=True)` (**Enforce periodic** in the viewer) makes the fibres
@@ -237,19 +223,39 @@ repeat across the sides. The sides are glued, `x = 0` to `x = W` and `y = 0` to 
 z, the fibre direction, is not periodic.
 
 1. **Displacement field**: each fibre's lateral displacement from its middle-slice
-   position is spread over a grid on the torus.
-2. **Helmholtz**: $(1 - r^2\nabla^2)\,\tilde u = u$ is solved in every slice with periodic
-   boundary conditions on the sides, by FFT (`periodic.helmholtz_periodic`; `r`,
-   `periodic_length`, default d). The field $\tilde u$ is smooth and continuous across
-   the seams.
-3. **Blend**: fibres within `periodic_band` (2 d) of a side take $\tilde u$. Beyond twice
-   that, they keep their measured trajectory; in between there is a cosine ramp.
+   position is spread over a grid twice: on the torus (periodic distances) and on the
+   open region.
+2. **Helmholtz**: $(1 - r^2\nabla^2)\,\tilde u = u$ is solved in every slice (`r`,
+   `periodic_length`, default d):
+   - on the torus, with periodic boundary conditions, by FFT
+     (`periodic.helmholtz_periodic`). This field is smooth and continuous across the
+     seams.
+   - on the open region, with zero normal derivative on the sides.
+
+   Far from the sides the two fields agree. Near a side they differ by what the smooth
+   motion must change to be continuous across the seam.
+3. **Correction**: fibres within `periodic_band` (2 d) of a side are moved by that
+   difference; beyond twice the band, not at all; in between, by a cosine-ramped part.
+   Each fibre keeps its own deviation from the smooth motion, its tilt and waviness.
+   Only the smooth motion is made continuous, so the fibres by the sides are not
+   straightened.
+
+   This step always runs with **Enforce periodic**; it is not an option. Where the
+   sides hardly move it changes almost nothing. Where the fibres along opposite sides
+   flow opposite ways, it is what makes them continuous across the seams; shifting
+   apart alone (step 4) leaves much of that opposite motion.
+
+   Making the region periodic changes the orientation near its sides: fibres flowing
+   opposite ways on opposite sides cannot both be kept. The change is confined to a
+   band of a few diameters along the sides, so the larger the region, the smaller the
+   share of it affected. Take a region large enough that what happens along its sides
+   does not matter.
 4. **Copies and conflicts**: a fibre crossing a side also enters through the opposite
    side, as its translated copy. Distances are periodic, so fibres facing each other
-   across a seam are shrunk or dropped like any others.
+   across a seam are shifted apart (or shrunk), or dropped, like any others.
 5. **Periodic mesh**: the surfaces of opposite sides are declared periodic in gmsh, so
    their nodes match by translation. OpenCASCADE cuts the two sides independently, so a
-   face and its translate may differ by a few parts in ten thousand in area. Each face is
+   face and its translate may differ slightly in area. Each face is
    paired with the face on the opposite side of the same extent and nearly the same
    area, the nearest centre first; the mesh of the far side is then copied exactly. `m.periodic` lists them as rows
    `(master, slave, axis)`: node `slave` on `x = x0` (axis 0) or `y = y0` (axis 1) is node
@@ -259,27 +265,23 @@ z, the fibre direction, is not periodic.
 Netgen's optimiser does not keep a mesh periodic, so a periodic mesh is optimised by
 gmsh's own optimiser only.
 
-On the sample (`min_diameter` 0.5 d), the periodic mesh took 96 s.
+## Synthetic volumes
 
-- **Fibres**: 173 meshed; 9 dropped, 5 more than without periodicity, for conflicts
-  across the seams. 144 fibres were blended near the sides, each moving by up to 8 px.
-- **Size**: 377,112 nodes and 2,156,951 TET4 elements; fibre volume fraction 0.465.
-- **Node pairs**: 18,385. Every node of the near sides has a partner, within
-  5·10⁻⁸ px.
-- **Element quality**: gamma worst 0.053, and 8 elements below 0.1.
+`synthetic_ud()` builds a CT-like volume of UD fibres together with its true centre lines,
+for checking the tracking and the periodic step against a known answer:
 
-With `resolve="shrink"` and the default `min_diameter` of 80 %, the sample keeps 173 of
-its 182 fibres (smallest diameter 8.3 px), or 159 when periodic (8.2 px).
+```python
+from inspection.plugin.ud_fiber_track.synthetic import synthetic_ud
 
-With `resolve="shift"`, the default, all 182 fibres are kept at their full diameter,
-without the Netgen optimisation:
+s = synthetic_ud(shape=(150, 150, 150), diameter=10.0, vf=0.55, seed=0)
+s.save("synthetic_ud")  # slice_0000.tif ... and truth.npz (centres, offsets, labels)
+```
 
-| | Fibres shifted (mean, max) | Elements | Fibre Vf | Gamma worst | Below 0.1 | Time |
-|---|---|---|---|---|---|---|
-| Not periodic | 176 (–, 9.5 px) | 1,834,411 | 0.545 | 0.017 | 63 | 90 s |
-| Periodic | 182 (2.7 px, 10.0 px) | 1,892,157 | 0.582 | 0.035 | 176 | 112 s |
-
-The periodic mesh has 13,202 node pairs.
+The fibres are packed without overlap (random, from a shaken lattice), and move along z
+by a smooth field: a tilted cluster in the middle (`cluster_tilt`), and opposite flows
+along the sides (`edge_flow`: the left and right sides opposite ways along y, the top and
+bottom along x), which a periodic morphology cannot keep. The same seed gives the same
+volume.
 
 ## In the viewer
 
@@ -305,7 +307,7 @@ Analysis → **UD fibre tracking** → **Track** (Ctrl+Shift+F) opens its own wi
 - **The check**: a banner above the views reports:
   - the fibres
   - how many run through all slices
-  - how many broken fibres were deleted
+  - how many broken fibres and pieces stuck to a side were deleted
   - the share of cross-sections without a line
   - the share of centres off the orientation (with an orientation result)
   - the mean Vf difference (with a Vf check)

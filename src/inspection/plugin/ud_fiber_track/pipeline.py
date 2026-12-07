@@ -22,7 +22,9 @@ loses as few of them as it can:
    however far, or carried on to the boundary (:func:`.modify.close_ends`); the points
    added are marked as inferred;
 9. **delete** the broken fibres: every line still ending inside the stack (the fibres
-   run through it, so such a line is not a whole fibre).
+   run through it, so such a line is not a whole fibre); and the **side pieces**: short
+   lines stuck to a side (:func:`on_side`), the visible sliver of a fibre running just
+   outside the region.
 
 Every distance is derived from the fibre diameter ``d`` (:class:`Settings`), so one number
 sets the run; the others can be overridden.
@@ -62,7 +64,7 @@ from .modify import (
 )
 from .tracking import Drift, track
 
-__all__ = ["Result", "Settings", "ends_inside", "run"]
+__all__ = ["Result", "Settings", "ends_inside", "on_side", "run"]
 
 
 @dataclass
@@ -131,6 +133,8 @@ class Result:
     """Per point: added by enforcing the connection, without a cross-section behind it."""
     broken: int = 0
     """Lines deleted at the end because they still ended inside the stack."""
+    side_pieces: int = 0
+    """Lines deleted at the end as pieces stuck to a side (:func:`on_side`)."""
 
     def __post_init__(self):
         if self.inferred is None:
@@ -167,6 +171,30 @@ def ends_inside(
             at_side = min(r, c, h - r, w - c) <= margin
             if 1.0 <= k <= n - 1.0 and not at_side:
                 out[i] = True
+    return out
+
+
+def on_side(
+    centres: np.ndarray, offsets: np.ndarray, shape: tuple[int, int, int], settings: Settings
+) -> np.ndarray:
+    """Per line: whether it is a piece stuck to a side of the stack: it does not run
+    through every slice, and all its points lie within a quarter diameter of one side.
+
+    Such a line follows the sliver of a fibre whose centre is on or beyond the side: only
+    the edge of its cross-section shows, its centroid (where the line runs) is pulled
+    inside, and it is lost wherever the sliver is too thin, so the fibre comes out as a
+    few pieces at one place.
+    """
+    n, h, w = shape
+    near = settings.diameter / 4.0
+    out = np.zeros(len(offsets) - 1, bool)
+    for i in range(len(out)):
+        p = centres[offsets[i] : offsets[i + 1]]
+        through = p[0, 0] < 1.0 and p[-1, 0] > n - 1.0
+        if through:
+            continue
+        r, c = p[:, 1], p[:, 2]
+        out[i] = any(np.all(dist <= near) for dist in (r, h - r, c, w - c))
     return out
 
 
@@ -243,8 +271,11 @@ def run(
     if inferred is None:
         inferred = np.zeros(len(c), bool)
     bad = ends_inside(c, o, shape, s)
-    keep = np.repeat(~bad, np.diff(o))
+    side = on_side(c, o, shape, s) & ~bad
+    drop = bad | side
+    keep = np.repeat(~drop, np.diff(o))
     c, inferred = c[keep], inferred[keep]
-    o = np.concatenate([[0], np.cumsum(np.diff(o)[~bad])]).astype(np.int64)
+    o = np.concatenate([[0], np.cumsum(np.diff(o)[~drop])]).astype(np.int64)
     log.append(f"Deleted {int(bad.sum()):,} broken fibres (an end inside the stack).")
-    return Result(c, o, shape, s, log, inferred, int(bad.sum()))
+    log.append(f"Deleted {int(side.sum()):,} pieces stuck to a side (a fibre just outside).")
+    return Result(c, o, shape, s, log, inferred, int(bad.sum()), int(side.sum()))

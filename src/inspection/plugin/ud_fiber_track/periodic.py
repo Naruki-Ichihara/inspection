@@ -6,18 +6,22 @@ on the opposite one: it is the same fibre, translated by the period. For the arr
 to be continuous across the seams:
 
 1. **Field**: every fibre's lateral displacement ``u_f(z) = c_f(z) - p_f`` from its base
-   position ``p_f`` (its centre in the middle slice) is spread over a grid on the torus
-   (Gaussian weights of a diameter), giving a field ``U(x, y, z)``.
-2. **Helmholtz**: ``(1 - r^2 laplacian) U~ = U`` is solved in every slice with periodic
-   boundary conditions on the sides (by FFT): ``U~`` is smooth at the scale ``r`` and
-   continuous across the seams.
-3. **Blend**: a fibre within ``band`` of a seam takes the displacement ``U~(p_f, z)``, one
-   farther in its own ``u_f(z)``, with a cosine ramp between ``band`` and ``2 band``: the
-   interior keeps the measured trajectories, and on both sides of a seam the fibres move
-   together.
+   position ``p_f`` (its centre in the middle slice) is spread over a grid (Gaussian
+   weights of a diameter), twice: on the torus (periodic distances), and on the open
+   region (plain distances).
+2. **Helmholtz**: ``(1 - r^2 laplacian) U~ = U`` is solved in every slice, on the torus
+   with periodic boundary conditions (by FFT; ``U~_t`` is continuous across the seams),
+   and on the open region with zero normal derivative on the sides (``U~_o``). Far from
+   the sides the two agree; near a side they differ by what the smooth motion must change
+   to be continuous across the seam.
+3. **Correction**: a fibre within ``band`` of a seam is moved by the difference
+   ``U~_t(p_f, z) - U~_o(p_f, z)``, one farther by a cosine-ramped part of it, down to
+   nothing beyond ``2 band``. Each fibre keeps its own deviation from the smooth motion
+   (its tilt and waviness): only the smooth motion is made continuous, so the fibres by
+   the sides are not straightened.
 4. **Conflicts**: fibres closer than allowed across a seam (by the periodic distance) are
-   resolved by the mesher (:func:`~.mesh.fibre_mesh` with ``periodic=True``): shrunk, or
-   the one straying furthest dropped.
+   resolved by the mesher (:func:`~.mesh.fibre_mesh` with ``periodic=True``): shifted
+   apart or shrunk, and dropped if that fails.
 
 Coordinates are those of :mod:`.tracking`: the stack ``(slice, row, column)``, slice ``k``
 at ``k + 0.5``.
@@ -46,6 +50,33 @@ def helmholtz_periodic(field: np.ndarray, length: float, spacing: tuple[float, f
     kx = 2 * np.pi * np.fft.fftfreq(nx, spacing[1])
     k2 = ky[:, None] ** 2 + kx[None, :] ** 2
     return np.real(np.fft.ifft2(np.fft.fft2(field) / (1.0 + length**2 * k2)))
+
+
+def _helmholtz_neumann(field: np.ndarray, length: float, spacing: tuple[float, float]):
+    """``(1 - length^2 laplacian) u = field`` on a grid ``(..., ny, nx)`` of cell centres
+    with zero normal derivative on its sides: the periodic solution of the field mirrored
+    across them, cropped."""
+    ny, nx = field.shape[-2:]
+    mirrored = np.concatenate([field, field[..., ::-1, :]], axis=-2)
+    mirrored = np.concatenate([mirrored, mirrored[..., ::-1]], axis=-1)
+    return helmholtz_periodic(mirrored, length, spacing)[..., :ny, :nx]
+
+
+def _clamped_bilinear(grid: np.ndarray, p: np.ndarray, spacing) -> np.ndarray:
+    """Values of ``grid`` ``(Z, ny, nx, 2)`` at points ``p`` ``(F, 2)`` (row, column),
+    clamped at the edges: ``(Z, F, 2)``."""
+    ny, nx = grid.shape[1:3]
+    y = np.clip(p[:, 0] / spacing[0] - 0.5, 0, ny - 1)
+    x = np.clip(p[:, 1] / spacing[1] - 0.5, 0, nx - 1)
+    i0 = np.minimum(np.floor(y).astype(int), ny - 2)
+    j0 = np.minimum(np.floor(x).astype(int), nx - 2)
+    ty, tx = (y - i0)[None, :, None], (x - j0)[None, :, None]
+    return (
+        grid[:, i0, j0] * (1 - ty) * (1 - tx)
+        + grid[:, i0 + 1, j0] * ty * (1 - tx)
+        + grid[:, i0, j0 + 1] * (1 - ty) * tx
+        + grid[:, i0 + 1, j0 + 1] * ty * tx
+    )
 
 
 def _periodic_bilinear(grid: np.ndarray, p: np.ndarray, spacing) -> np.ndarray:
@@ -115,20 +146,36 @@ def periodic_lines(
     ddx = np.abs(gx[:, None] - pc[None, :])
     ddx = np.minimum(ddx, w - ddx)  # (nx, F)
     sigma = d
-    wy, wx = np.exp(-(ddy**2) / (2 * sigma**2)), np.exp(-(ddx**2) / (2 * sigma**2))
-    weight = wy[:, None, :] * wx[None, :, :]  # (ny, nx, F)
-    norm = weight.sum(axis=2)
-    norm = np.where(norm > 1e-12, norm, 1.0)
-    field = np.einsum("yxf,fzc->zyxc", weight, disp) / norm[None, :, :, None]  # (Z, ny, nx, 2)
-    smooth = np.stack(
-        [helmholtz_periodic(field[..., c], length, (dy, dx)) for c in range(2)], axis=-1
+
+    def spread(dy_, dx_):
+        wy = np.exp(-(dy_**2) / (2 * sigma**2))
+        wx = np.exp(-(dx_**2) / (2 * sigma**2))
+        weight = wy[:, None, :] * wx[None, :, :]  # (ny, nx, F)
+        norm = weight.sum(axis=2)
+        norm = np.where(norm > 1e-12, norm, 1.0)
+        return np.einsum("yxf,fzc->zyxc", weight, disp) / norm[None, :, :, None]
+
+    # the smooth displacement field twice, alike but for the sides: on the torus (periodic
+    # distances and boundary conditions), and on the open region (plain distances, the
+    # Helmholtz equation with zero normal derivative on the sides)
+    torus = spread(ddy, ddx)
+    open_ = spread(np.abs(gy[:, None] - base[None, :, 0]), np.abs(gx[:, None] - base[None, :, 1]))
+    smooth_t = np.stack(
+        [helmholtz_periodic(torus[..., c], length, (dy, dx)) for c in range(2)], axis=-1
     )
-    periodic = _periodic_bilinear(smooth, np.column_stack([pr, pc]), (dy, dx))  # (Z, F, 2)
-    periodic = np.transpose(periodic, (1, 0, 2))  # (F, Z, 2)
+    smooth_o = np.stack(
+        [_helmholtz_neumann(open_[..., c], length, (dy, dx)) for c in range(2)], axis=-1
+    )
+    at_t = _periodic_bilinear(smooth_t, np.column_stack([pr, pc]), (dy, dx))  # (Z, F, 2)
+    inside = np.column_stack([np.clip(base[:, 0], 0, h), np.clip(base[:, 1], 0, w)])
+    at_o = _clamped_bilinear(smooth_o, inside, (dy, dx))
+    # the correction that makes the smooth motion continuous across the seams; each
+    # fibre keeps its own deviation from it (its tilt and waviness)
+    correction = np.transpose(at_t - at_o, (1, 0, 2))  # (F, Z, 2)
     s = seam_distance(base, w, h)
     blend = np.clip((2 * band - s) / band, 0.0, 1.0)
     blend = 0.5 - 0.5 * np.cos(np.pi * blend)  # 1 within band, 0 beyond 2 band
-    out = base[:, None] + blend[:, None, None] * periodic + (1 - blend[:, None, None]) * disp
+    out = lines + blend[:, None, None] * correction
     moved = np.hypot(*(out - lines).transpose(2, 0, 1)).max(axis=1)
     info = {
         "periodic_length": length,

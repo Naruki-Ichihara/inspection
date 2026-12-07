@@ -47,9 +47,8 @@ labels = split_stack(fibres, min_distance=None)       # no split: connected comp
    watershed lines.
 
 `min_distance` is about the radius of one object in pixels: larger merges more, smaller
-splits more. The watershed is implemented here (numba); on fibre images it agrees with
-scikit-image's `watershed` to 99.99 % of the pixels (the rest are ties of equal height),
-at the same speed: about 0.1 s for a 1000 × 1000 slice.
+splits more. The watershed is implemented here (numba); it agrees with scikit-image's
+`watershed` but for ties of equal height, at the same speed.
 
 ## In the viewer
 

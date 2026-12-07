@@ -46,6 +46,7 @@ MODULES = [
     ("inspection.plugin.ud_fiber_track.reconstruct", "ud_fiber_track.reconstruct"),
     ("inspection.plugin.ud_fiber_track.mesh", "ud_fiber_track.mesh"),
     ("inspection.plugin.ud_fiber_track.periodic", "ud_fiber_track.periodic"),
+    ("inspection.plugin.ud_fiber_track.synthetic", "ud_fiber_track.synthetic"),
 ]
 NUMPY_SECTIONS = {"Parameters", "Returns", "Raises", "Examples", "Notes", "See Also"}
 

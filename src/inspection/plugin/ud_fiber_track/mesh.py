@@ -368,24 +368,37 @@ def _settle_at_sides(c: np.ndarray, radii: np.ndarray, width: float, height: flo
     out = c.copy()
     moved = np.zeros(len(c), bool)
     for axis, size in ((1, width), (0, height)):  # columns against x sides, rows y sides
-        v = out[..., axis]
-        m = np.mod(v, size) if periodic else v
-        for side in (0, 1):
-            dist = m if side == 0 else size - m  # (F, Z) centre to that side
-            r = radii[:, None]
-            near = dist < r + 2 * margin
-            for f in np.flatnonzero(near.any(axis=1)):
-                sel = near[f]
-                crossing = dist[f, sel].mean() < r[f, 0]
-                target = (r[f, 0] - margin) if crossing else (r[f, 0] + margin)
-                want = np.minimum(dist[f], target) if crossing else np.maximum(dist[f], target)
-                change = want - dist[f]
+        v = out[..., axis]  # a view: changes go to out
+        if periodic:
+            # one seam: the signed distance of the centre from it, in (-size/2, size/2]
+            sides = [np.mod(v + size / 2, size) - size / 2]
+        else:
+            sides = [v, size - v]  # distances to the two sides (negative: outside)
+        for k, signed in enumerate(sides):
+            dist = np.abs(signed) if periodic else signed
+            for f in range(len(c)):
+                r = radii[f]
+                near = dist[f] < r + 2 * margin
+                if not near.any():
+                    continue
+                crossing = dist[f, near].mean() < r
+                target = r - margin if crossing else r + margin
+                want = dist[f].copy()
+                if crossing:
+                    want[near] = np.minimum(dist[f, near], target)
+                else:
+                    want[near] = np.maximum(dist[f, near], target)
+                change = want - dist[f]  # only where near
                 if np.abs(change).max() < 1e-9:
                     continue
                 moved[f] = True
-                # moving away from side 0 increases the column; from side 1 decreases it
-                v[f] += change if side == 0 else -change
-                m[f] = np.mod(v[f], size) if periodic else v[f]
+                if periodic:  # away from the seam on the side the centre is on
+                    side = np.where(signed[f] >= 0, 1.0, -1.0)
+                    v[f] += side * change
+                elif k == 0:  # away from the side x (or y) = 0: larger
+                    v[f] += change
+                else:
+                    v[f] -= change
     return out, int(moved.sum())
 
 
@@ -540,11 +553,18 @@ def fibre_mesh(
         raise ValueError("no fibre left to mesh")
     c = c[kept]
     radii, _, _ = _radii(c, d, gap, box2)
-    c, settled = _settle_at_sides(c, radii, float(w), float(h), 0.1 * d, periodic)
-    if settled:  # settling may bring a fibre too close to another: check again
+    # settling a fibre off a side may bring it too close to another: shift them apart
+    # again (when shifting) and settle again, a few times, before dropping any
+    settled = 0
+    for _ in range(6):
+        c, moved_now = _settle_at_sides(c, radii, float(w), float(h), 0.1 * d, periodic)
+        settled = max(settled, moved_now)
         again = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
-        c, kept = c[again], kept[again]
-        radii, _, _ = _radii(c, d, gap, box2)
+        if len(again) == len(c) or resolve != "shift":
+            break
+        c, _ = _shift_apart(c, d, clearance, box2)
+    c, kept = c[again], kept[again]
+    radii, _, _ = _radii(c, d, gap, box2)
 
     gmsh.initialize(interruptible=False)
     try:

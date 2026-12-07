@@ -179,7 +179,7 @@ def test_periodic_lines_are_continuous_across_the_seams():
     # near the seam both now move together (their relative motion shrinks a lot)
     before = np.ptp(a[:, 1] - b[:, 1])
     after = np.ptp(out[0, :, 1] - out[1, :, 1])
-    assert after < 0.2 * before
+    assert after < 0.3 * before
     np.testing.assert_allclose(out[2], inner)  # far inside: unchanged
     np.testing.assert_allclose(out[:, 10], np.stack([a, b, inner])[:, 10])  # base kept
     assert info["periodic_fibres_blended"] == 2
@@ -243,3 +243,30 @@ def test_fibres_never_graze_a_side():
     m = np.mod(out_p[0, :, 1], 40.0)
     seam = np.minimum(m, 40.0 - m)
     assert np.abs(seam - 4.0).min() >= 0.8 - 1e-9
+
+
+def test_periodic_lines_keep_each_fibres_own_waviness():
+    from inspection.plugin.ud_fiber_track.periodic import periodic_lines
+
+    # fibres by the seam x = 0 = W all drifting alike, one of them also wavy
+    z = np.arange(31, dtype=float)
+    lines = []
+    for r in (10.0, 20.0, 30.0):
+        for col in (2.0, 58.0):
+            lines.append(np.column_stack([np.full(31, r), col + 0.05 * (z - 15)]))
+    wave = 0.8 * np.sin(z / 4.0)
+    lines[2] = lines[2] + np.column_stack([np.zeros(31), wave])
+    out, _ = periodic_lines(np.stack(lines), z, (31, 40, 60), 4.0)
+    own = out[2, :, 1] - out[0, :, 1]  # against a neighbour with the same smooth motion
+    assert np.corrcoef(own - own.mean(), wave - wave.mean())[0, 1] > 0.95
+    assert np.ptp(own) > 0.8 * np.ptp(wave)
+
+
+def test_settling_never_jumps_a_fibre_on_the_seam():
+    from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides
+
+    # a fibre whose centre wanders around the seam x = 0 (-0.3 ... 0.3)
+    k = np.arange(11)
+    c = np.stack([np.column_stack([np.full(11, 20.0), 0.3 * np.sin(k)])])
+    out, _ = _settle_at_sides(c, np.array([4.0]), 40.0, 40.0, 0.8, periodic=True)
+    assert np.abs(out - c).max() < 1e-9  # it crosses the seam clearly: nothing to move

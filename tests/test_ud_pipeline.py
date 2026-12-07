@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from inspection.plugin.ud_fiber_track.modify import dedupe
-from inspection.plugin.ud_fiber_track.pipeline import Settings, ends_inside, run
+from inspection.plugin.ud_fiber_track.pipeline import Settings, ends_inside, on_side, run
 
 
 def line(k0, k1, r, c, dr=0.0):
@@ -44,6 +44,31 @@ def test_ends_inside():
     c, o = pack(line(0, 40, 15, 15), line(0, 25, 15, 5), line(0, 25, 1, 5))
     # through; ends at slice 24.5 in the middle; ends at the side (row 1 < d/2)
     assert ends_inside(c, o, shape, s).tolist() == [False, True, False]
+
+
+def test_on_side_finds_the_pieces_stuck_to_a_side():
+    s = Settings(diameter=8.0)  # a quarter diameter: 2 px
+    shape = (40, 30, 30)
+    c, o = pack(
+        line(0, 15, 12, 29.5),  # a piece on the right side: a fibre just outside
+        line(20, 40, 0.8, 9),  # a piece on the top side
+        line(0, 40, 29.6, 15),  # on the bottom side, but through every slice
+        line(0, 25, 12, 26),  # near the right side, but 4 px in: a fibre ending there
+        line(0, 40, 15, 15),  # inside
+    )
+    assert on_side(c, o, shape, s).tolist() == [True, True, False, False, False]
+
+
+def test_run_deletes_the_pieces_of_a_fibre_just_outside_the_side():
+    yy, xx = np.mgrid[:30, :30]
+    objects = np.zeros((60, 30, 30), np.int32)
+    for k in range(60):
+        objects[k][(yy - 12) ** 2 + (xx - 12) ** 2 <= 9] = 1
+        if not 15 <= k < 45:  # a fibre centred 2 px beyond the right side: a sliver
+            objects[k][(yy - 20) ** 2 + (xx - 31) ** 2 <= 9] = 2
+    r = run(objects, Settings(diameter=6.0, min_track=10, min_length=10))
+    assert r.count == 1 and r.side_pieces == 2 and r.broken == 0
+    assert any("stuck to a side" in m for m in r.log)
 
 
 def test_run_bridges_extends_and_fits():
@@ -92,7 +117,7 @@ def test_run_enforces_the_connection_only_when_asked():
     assert r.broken == 1 and r.count == 1 and not r.inferred.any()
     r = run(objects, Settings(diameter=6.0, min_track=10, enforce=True))
     assert r.broken == 0 and r.through == 2 and r.inferred.sum() == 20
-    assert r.log[-2].startswith("Enforced the connection")
+    assert r.log[-3].startswith("Enforced the connection")
     assert len(r.inferred) == len(r.centres)
 
 
