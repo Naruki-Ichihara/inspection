@@ -110,18 +110,18 @@ def test_classes_add_and_delete(setup, qtbot, monkeypatch):
     iw.build()
     qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
     iw.add_class()
-    assert [n for n, _ in iw.classes] == ["Fibre", "Matrix", "Class 3"]
-    assert iw.segmenter.n_classes == 3 and iw.canvas.label == 3
+    assert [n for n, *_ in iw.classes] == ["Fibre", "Matrix", "Class 3"]
+    assert iw.segmenter.n_classes == 4 and iw.canvas.label == 3  # and the hidden centres
     # delete "Fibre" (unused class would not ask; this one is used: answer yes)
     from PySide6.QtWidgets import QMessageBox
 
     iw.class_list.setCurrentItem(iw.class_list.topLevelItem(0))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     iw.delete_class()
-    assert [n for n, _ in iw.classes] == ["Matrix", "Class 3"]
+    assert [n for n, *_ in iw.classes] == ["Matrix", "Class 3"]
     a = iw.annotations[iw.slider.value()]
     assert set(np.unique(a)) <= {0, 1}  # Matrix (was 2) is now 1, Fibre strokes erased
-    assert iw.segmenter.n_classes == 2
+    assert iw.segmenter.n_classes == 3
 
 
 def test_rename_keeps_annotations_and_edit_drops_them(setup):
@@ -200,7 +200,7 @@ def test_fibre_diameter_sets_the_scales(setup):
     iw.diameter.setValue(10.0)
     assert iw.sigmas.text() == "1, 2, 3"
     assert iw.patch.value() == 9 and iw.split_distance.value() == 5
-    assert iw.dot.value() == 2.0
+    assert iw.canvas.fibre_radius == 5.0  # a click paints a disk of the diameter
     assert iw.settings().sigmas == (1.0, 2.0, 3.0)
 
 
@@ -211,53 +211,82 @@ def click(qtbot, canvas, row, col, button=Qt.MouseButton.LeftButton):
     qtbot.mouseClick(canvas.viewport(), button, pos=QPoint(pos))
 
 
-def test_marking_centres_is_apart_from_the_brush(setup, qtbot):
+def test_a_click_with_a_fibre_class_marks_a_fibre(setup, qtbot):
     _, iw, _ = setup
     iw.canvas.resize(400, 400)
     iw.canvas.fitInView(iw.canvas.grey_item)
-    assert iw.centres()[0] is None  # Fibre and Matrix: no centre class yet
-    iw.mark_centres.setChecked(True)  # creates one to learn the centres as
-    assert [n for n, _ in iw.classes] == ["Fibre", "Matrix", "Centre"]
-    assert iw.centres()[0] == 3 and "brush off" in iw.tool.text()
+    iw.diameter.setValue(8.0)
+    assert iw.fibre_labels() == [1]  # Fibre is ticked, Matrix is not
+    assert "Click marks a fibre" in iw.tool.text()
     click(qtbot, iw.canvas, 20.5, 10.5)
     click(qtbot, iw.canvas, 30.5, 30.5)
     k, annotation = iw._shown
-    assert not annotation.any()  # nothing painted
     pts = iw.centre_points[k]
     assert len(pts) == 2 and abs(pts[0][0] - 20.5) < 1 and abs(pts[0][1] - 10.5) < 1
+    assert annotation[20, 10] == 1 and annotation[20, 13] == 1  # a disk of radius 4
+    assert annotation[20, 16] == 0 and (annotation == 1).sum() <= 2 * 64
     assert not iw.canvas.centre_item.path().isEmpty()  # drawn as crosses
-    assert "2 centres on this slice" in iw.centre_count.text()
-    click(qtbot, iw.canvas, 30.0, 31.0, Qt.MouseButton.RightButton)  # removes the nearest
-    assert len(pts) == 1
-    # learnt as small disks of the centre class, over the strokes
-    annotation[5, :] = 2
-    iw._stroke_finished()
-    labels = iw.training_labels(k)
-    assert labels[20, 10] == 3 and (labels == 3).sum() <= 13 and (labels[5] == 2).all()
     assert iw.annotated() == [k]
-    iw.mark_centres.setChecked(False)
-    assert "Paints" in iw.tool.text()
+    # learnt as a hidden centre class, a small disk inside the fibre
+    labels = iw.training_labels(k)
+    hidden = iw.centre_label
+    assert hidden == 3 and labels[20, 10] == hidden and labels[20, 13] == 1
+    assert (labels == hidden).sum() <= 2 * 13
+    # a right click on a fibre removes it, centre and disk
+    click(qtbot, iw.canvas, 31.0, 32.0, Qt.MouseButton.RightButton)
+    assert len(pts) == 1 and annotation[30, 30] == 0
+    # erasing a centre forgets it
+    annotation[20, 10] = 2
+    iw._stroke_finished()
+    assert pts == []
+    # a click with Matrix is one dab of the brush, no fibre
+    iw.class_list.setCurrentItem(iw.class_list.topLevelItem(1))
+    assert "Click" not in iw.tool.text()
+    click(qtbot, iw.canvas, 5.5, 5.5)
+    assert annotation[5, 5] == 2 and pts == []
+    # unticking Fibre: a click paints a dab, the marked fibres are forgotten
+    click_class = iw.class_list.topLevelItem(0)
+    iw.class_list.setCurrentItem(click_class)
+    click(qtbot, iw.canvas, 30.5, 30.5)
+    assert len(pts) == 1
+    click_class.setCheckState(2, Qt.CheckState.Unchecked)
+    assert iw.fibre_labels() == [] and pts == [] and not iw.split_box.isEnabled()
 
 
-def test_centre_classes_split_into_cross_sections(setup, qtbot):
+def test_a_drag_paints_with_the_brush(setup, qtbot):
+    _, iw, _ = setup
+    iw.canvas.resize(400, 400)
+    iw.canvas.fitInView(iw.canvas.grey_item)
+    c = iw.canvas
+    a, b = c.mapFromScene(5.5, 10.5), c.mapFromScene(30.5, 10.5)
+    qtbot.mousePress(c.viewport(), Qt.MouseButton.LeftButton, pos=a)
+    for t in np.linspace(0, 1, 6)[1:]:
+        qtbot.mouseMove(c.viewport(), pos=a + (b - a) * t)
+    qtbot.mouseRelease(c.viewport(), Qt.MouseButton.LeftButton, pos=b)
+    k, annotation = iw._shown
+    assert annotation[10, 5:30].all() and iw.centre_points[k] == []  # a stroke, no fibre
+
+
+def test_marked_fibres_split_into_cross_sections(setup, qtbot):
     from scipy import ndimage
 
     w, iw, truth = setup
-    iw.centre_preset()
-    assert [n for n, _ in iw.classes] == ["Centre", "Fibre", "Matrix"]
-    assert iw.centres() == (1, 2) and iw.split_box.isEnabled()
-    # annotate: the disks' bodies and the matrix on every 5th row, a centre per blob
+    assert iw.split_box.isEnabled()
+    # annotate: the disks and the matrix on every 5th row, a fibre marked per blob
     k, annotation = iw._shown
     disks, n = ndimage.label(truth == 1)
-    annotation[::5][truth[::5] == 1] = 2
-    annotation[::5][truth[::5] == 2] = 3
+    annotation[truth == 1] = 1
+    annotation[::5][truth[::5] == 2] = 2
+    deepest = ndimage.maximum_position(  # a click inside each blob
+        ndimage.distance_transform_edt(disks > 0), disks, range(1, n + 1)
+    )
+    iw.centre_points[k][:] = [(cy + 0.5, cx + 0.5) for cy, cx in deepest]
     iw._stroke_finished()
-    iw.centre_points[k][:] = [
-        (cy + 0.5, cx + 0.5) for cy, cx in ndimage.center_of_mass(disks > 0, disks, range(1, n + 1))
-    ]
-    iw._centres_changed()
+    assert len(iw.centre_points[k]) == n
     iw.build()
     qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    assert iw.segmenter.n_classes == 3
+    assert iw.canvas.segmentation.max() <= 2  # the hidden centres are shown as Fibre
     iw.preview_objects.setChecked(True)
     assert not iw.canvas.objects_item.pixmap().isNull()
     assert iw.canvas.seg_item.pixmap().isNull()  # the classes give way to the split
@@ -267,8 +296,9 @@ def test_centre_classes_split_into_cross_sections(setup, qtbot):
     qtbot.waitUntil(lambda: iw._thread is None and len(results) == 2, timeout=30000)
     classes, objects = results
     assert isinstance(classes, LabelLayer) and isinstance(objects, ObjectLayer)
+    assert classes.classes == ["Fibre", "Matrix"] and classes.labels.max() <= 2
     assert objects.name == "InSegt cross-sections · box"
-    assert objects.params["centre_class"] == "Centre" and objects.params["centres"] == n
+    assert objects.params["fibre_classes"] == ["Fibre"] and objects.params["fibres_marked"] == n
     per_slice = objects.count / objects.labels.shape[0]
     # 10 disks, some overlapping (n connected blobs): split into about one per disk
     assert n < per_slice <= 12

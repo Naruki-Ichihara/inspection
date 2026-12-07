@@ -2,8 +2,11 @@
 
 Pick a region; its slices (normal to the region's axis, cropped to its cross-section) are
 shown on the right. Name the classes in the list (click a colour to change it,
-double-click a name to rename it); the selected class is the brush. Draw on a few slices
-with the left button (the right button erases; the wheel zooms, the middle button pans).
+double-click a name to rename it, tick "Fibre" for the fibres' class); the selected class
+is the brush. Drag on a few slices with the left button to paint (the right button erases;
+the wheel zooms, the middle button pans). With a fibre class, a click at a fibre's centre
+marks the fibre: a disk of the fibre diameter is painted, and its centre is learnt so
+that touching fibres split into cross-sections.
 
 "Build model" learns the features and the k-means tree of the region
 (:class:`~inspection.plugin.insegt.segmenter.Segmenter`); from then on every stroke spreads
@@ -22,7 +25,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QColorDialog,
-    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGraphicsPathItem,
@@ -39,6 +41,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from scipy import ndimage
 
 from inspection.gui.region_window import (
     RegionWindow,
@@ -63,20 +66,20 @@ class AnnotationCanvas(SliceCanvas):
     """One slice: grey image, segmentation and annotation, painted with the mouse.
 
     The annotation array given to :meth:`show_slice` is painted in place; ``strokeFinished``
-    is emitted when a stroke ends. In centre mode (``centre_mode``) the left button adds a
-    fibre centre to ``centres`` (a list of ``(row, column)``, drawn as crosses) and the
-    right button removes the nearest one; ``centresChanged`` is emitted after each.
+    is emitted when a stroke or a click ends. A drag paints with the brush (left: the
+    selected class, right: erase). A left click with a fibre class (``label`` in
+    ``fibre_labels``) marks a fibre: its centre is added to ``centres`` (a list of
+    ``(row, column)``, drawn as crosses) and a disk of radius ``fibre_radius`` is painted
+    as the fibre. A right click on a marked fibre removes it (centre and disk).
     """
 
     strokeFinished = Signal()
-    centresChanged = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.seg_item = self.add_layer()
         self.objects_item = self.add_layer()  # cross-sections split at the centres
         self.ann_item = self.add_layer()
-        self.centre_mode = False  # the left button marks fibre centres instead of painting
         self.centres: list[tuple[float, float]] | None = None  # of the slice shown
         pen = QPen(QColor("#ff2020"))
         pen.setCosmetic(True)
@@ -87,6 +90,8 @@ class AnnotationCanvas(SliceCanvas):
         self.scene().addItem(self.centre_item)
         self.colors = np.zeros((1, 3), np.uint8)
         self.label = 1  # class painted by the left button
+        self.fibre_labels: set[int] = set()  # classes a click marks a fibre of
+        self.fibre_radius = 3.0  # of the disk a click paints [pixels]
         self.radius = 3
         self.opacity = 0.5  # segmentation overlay
         self.stroke_opacity = 0.5  # annotation strokes, so the image shows through
@@ -94,6 +99,7 @@ class AnnotationCanvas(SliceCanvas):
         self.editable = True
         self.annotation: np.ndarray | None = None
         self.segmentation: np.ndarray | None = None
+        self._press = None  # (button, screen position, pixel) of a click not yet a drag
         self._painting: int | None = None  # label of the stroke in progress
         self._last: tuple[float, float] | None = None
 
@@ -121,7 +127,7 @@ class AnnotationCanvas(SliceCanvas):
         self.set_centres(None)
 
     def set_centres(self, centres: list[tuple[float, float]] | None) -> None:
-        """The fibre centres of the slice shown (edited in place in centre mode)."""
+        """The fibre centres of the slice shown (edited in place by clicks)."""
         self.centres = centres
         self._draw_centres()
 
@@ -153,10 +159,23 @@ class AnnotationCanvas(SliceCanvas):
         shown = self.segmentation if self.show_segmentation else None
         self.seg_item.setPixmap(self._overlay(shown, round(255 * self.opacity)))
 
+    def set_objects(self, labels: np.ndarray | None) -> None:
+        """Show cross-sections (object labels) in their cycling colours, or nothing."""
+        if labels is None:
+            self.objects_item.setPixmap(QPixmap())
+        else:
+            alpha = round(255 * self.opacity)
+            self.objects_item.setPixmap(rgba_pixmap(objects_overlay(labels, alpha)))
+
     # --- painting -----------------------------------------------------------------------
 
-    def _stamp(self, r: float, c: float, label: int) -> None:
-        a, rad = self.annotation, self.radius
+    def _stamp(
+        self, r: float, c: float, label: int, radius: float | None = None, only: int | None = None
+    ) -> None:
+        """Paint a disk (of the brush, or ``radius``) inside the mask; with ``only``, just
+        over the pixels of that label."""
+        a = self.annotation
+        rad = self.radius if radius is None else radius
         h, w = a.shape
         r0, r1 = max(0, int(r - rad)), min(h, int(r + rad) + 1)
         c0, c1 = max(0, int(c - rad)), min(w, int(c + rad) + 1)
@@ -165,6 +184,8 @@ class AnnotationCanvas(SliceCanvas):
         rr = np.arange(r0, r1)[:, None] + 0.5 - r
         cc = np.arange(c0, c1)[None, :] + 0.5 - c
         disk = (rr * rr + cc * cc <= rad * rad) & self.mask[r0:r1, c0:c1]
+        if only is not None:
+            disk &= a[r0:r1, c0:c1] == only
         a[r0:r1, c0:c1][disk] = label
 
     def _stroke_to(self, r: float, c: float) -> None:
@@ -178,13 +199,40 @@ class AnnotationCanvas(SliceCanvas):
         self._last = (r, c)
         self._draw_annotation()
 
-    def set_objects(self, labels: np.ndarray | None) -> None:
-        """Show cross-sections (object labels) in their cycling colours, or nothing."""
-        if labels is None:
-            self.objects_item.setPixmap(QPixmap())
-        else:
-            alpha = round(255 * self.opacity)
-            self.objects_item.setPixmap(rgba_pixmap(objects_overlay(labels, alpha)))
+    def _nearest_centre(self, r: float, c: float, within: float) -> int | None:
+        if not self.centres:
+            return None
+        pts = np.asarray(self.centres)
+        d = np.hypot(pts[:, 0] - r, pts[:, 1] - c)
+        return int(np.argmin(d)) if d.min() <= within else None
+
+    def _click(self, button, r: float, c: float) -> None:
+        """A click without a drag: mark or remove a fibre, else one dab of the brush."""
+        if self.centres is not None:
+            if button == Qt.MouseButton.LeftButton and self.label in self.fibre_labels:
+                i = self._nearest_centre(r, c, self.fibre_radius / 2)
+                if i is not None:  # clicked again near it: moved
+                    del self.centres[i]
+                self._stamp(r, c, self.label, self.fibre_radius)
+                self.centres.append((r, c))
+                self._draw_centres()
+                self._draw_annotation()
+                return
+            if button == Qt.MouseButton.RightButton:
+                i = self._nearest_centre(r, c, self.fibre_radius)
+                if i is not None:
+                    rc, cc = self.centres.pop(i)
+                    h, w = self.annotation.shape
+                    label = int(self.annotation[min(int(rc), h - 1), min(int(cc), w - 1)])
+                    if label:
+                        self._stamp(rc, cc, 0, self.fibre_radius, only=label)
+                    self._draw_centres()
+                    self._draw_annotation()
+                    return
+        self._painting = self.label if button == Qt.MouseButton.LeftButton else 0
+        self._last = None
+        self._stroke_to(r, c)
+        self._painting = None
 
     def mousePressEvent(self, event) -> None:
         button = event.button()
@@ -193,34 +241,34 @@ class AnnotationCanvas(SliceCanvas):
             return
         if self.annotation is None or not self.editable:
             return
-        if self.centre_mode:
-            if self.centres is None:
-                return
-            r, c = self._pixel(event.position().toPoint())
-            if button == Qt.MouseButton.LeftButton:
-                self.centres.append((r, c))
-            elif button == Qt.MouseButton.RightButton and self.centres:
-                pts = np.asarray(self.centres)
-                d = np.hypot(pts[:, 0] - r, pts[:, 1] - c)
-                if d.min() <= 4.0:  # the nearest, if near the click
-                    del self.centres[int(np.argmin(d))]
-            self._draw_centres()
-            self.centresChanged.emit()
-            return
         if button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
-            self._painting = self.label if button == Qt.MouseButton.LeftButton else 0
-            self._last = None
-            self._stroke_to(*self._pixel(event.position().toPoint()))
+            pos = event.position().toPoint()
+            self._press = (button, pos, self._pixel(pos))
 
     def mouseMoveEvent(self, event) -> None:
         if self._pan is not None:
             super().mouseMoveEvent(event)
-        elif self._painting is not None:
-            self._stroke_to(*self._pixel(event.position().toPoint()))
+            return
+        pos = event.position().toPoint()
+        if self._press is not None:
+            button, start, pixel = self._press
+            if (pos - start).manhattanLength() < 4:
+                return  # still a click
+            self._press = None  # a drag: paint with the brush from where it began
+            self._painting = self.label if button == Qt.MouseButton.LeftButton else 0
+            self._last = None
+            self._stroke_to(*pixel)
+        if self._painting is not None:
+            self._stroke_to(*self._pixel(pos))
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             super().mouseReleaseEvent(event)
+        elif self._press is not None:
+            button, _, pixel = self._press
+            self._press = None
+            self._click(button, *pixel)
+            self.strokeFinished.emit()
         elif self._painting is not None:
             self._painting, self._last = None, None
             self.strokeFinished.emit()
@@ -229,19 +277,25 @@ class AnnotationCanvas(SliceCanvas):
 class InSegtWindow(RegionWindow):
     """The InSegt plugin. ``resultReady(LabelLayer)`` is emitted by "Apply to region";
     call :meth:`refresh_rois` when the regions change and :meth:`reset` when the volume
-    does."""
+    does.
+
+    ``classes`` holds ``[name, colour, fibre]`` per class. A click with a fibre class marks
+    a fibre (:class:`AnnotationCanvas`); the marked centres are learnt as a hidden class,
+    label ``len(classes) + 1``, a disk of 0.2 diameter inside each fibre, whose probability
+    splits the touching fibres into cross-sections. In the segmentation it is shown as the
+    fibre class around it.
+    """
 
     def __init__(self, state: ViewerState, parent: QWidget | None = None):
         super().__init__(state, "InSegt", parent)
         self.segmenter: Segmenter | None = None
         self._model_key = None  # (roi, axis, settings) the segmenter was built for
         self.annotations: dict[int, np.ndarray] = {}  # brush strokes per slice
-        self.centre_points: dict[int, list[tuple[float, float]]] = {}  # marked centres
-        self.classes: list[list[str]] = [["Fibre", PALETTE[0]], ["Matrix", PALETTE[1]]]
+        self.centre_points: dict[int, list[tuple[float, float]]] = {}  # clicked fibres
+        self.classes: list[list] = [["Fibre", PALETTE[0], True], ["Matrix", PALETTE[1], False]]
         self._shown: tuple[int, np.ndarray] | None = None  # slice index, its annotation
         self.canvas = AnnotationCanvas()
         self.canvas.strokeFinished.connect(self._stroke_finished)
-        self.canvas.centresChanged.connect(self._centres_changed)
 
         # region and model
         self.sigmas = QLineEdit("1, 2, 4")
@@ -262,9 +316,10 @@ class InSegtWindow(RegionWindow):
         self.diameter.setKeyboardTracking(False)
         self.diameter.setSpecialValueText("by hand")
         self.diameter.setToolTip(
-            "Fibre diameter [pixels]: sets the feature scales (0.1, 0.2, 0.3 of it), the patch "
-            "(about 0.9 of it), the centre dot (0.2) and the split distance (0.5), so the "
-            "settings follow the pixel size; 'by hand' leaves them as typed"
+            "Fibre diameter [pixels]: the disk a click paints as a fibre; also sets the "
+            "feature scales (0.1, 0.2, 0.3 of it), the patch (about 0.9 of it) and the split "
+            "distance (0.5), so the settings follow the pixel size. 'By hand' leaves them as "
+            "typed, and a click paints a disk of twice the split distance"
         )
         self.diameter.valueChanged.connect(self._diameter_changed)
         self.build_button = QPushButton("Build model")
@@ -300,7 +355,7 @@ class InSegtWindow(RegionWindow):
         self.class_list.itemDoubleClicked.connect(
             lambda item, col: self.class_list.editItem(item, 1) if col == 1 else None
         )
-        self.class_list.itemChanged.connect(self._class_renamed)
+        self.class_list.itemChanged.connect(self._class_edited)
         add, delete = QPushButton("Add"), QPushButton("Delete")
         add.clicked.connect(self.add_class)
         delete.clicked.connect(self.delete_class)
@@ -310,20 +365,8 @@ class InSegtWindow(RegionWindow):
         self.brush.valueChanged.connect(lambda _: self._show_tool())
         self.tool = QLabel()
         self.tool.setToolTip("What the left button does")
-        self.centre_class = QComboBox()
-        self.centre_class.setToolTip(
-            "The class the marked centres are learnt as, and whose probability splits "
-            "touching fibres into cross-sections"
-        )
-        self.centre_class.currentIndexChanged.connect(self._roles_changed)
-        self.fibre_class = QComboBox()
-        self.fibre_class.setToolTip("The class of the fibres' bodies (with the centres)")
-        self.fibre_class.currentIndexChanged.connect(self._roles_changed)
-        preset = QPushButton("Centre / Fibre / Matrix")
-        preset.setToolTip("Three classes for touching fibres: their centres, bodies, matrix")
-        preset.clicked.connect(self.centre_preset)
         clear = QPushButton("Clear slice")
-        clear.setToolTip("Erase the annotation of the slice shown")
+        clear.setToolTip("Erase the annotation and the fibres marked on the slice shown")
         clear.clicked.connect(self.clear_slice)
         class_box = QGroupBox("Classes")
         cv = QVBoxLayout(class_box)
@@ -337,40 +380,14 @@ class InSegtWindow(RegionWindow):
         bf.addRow("Left button", self.tool)
         cv.addLayout(bf)
         cv.addWidget(clear)
-        hint = QLabel("Brush: left draws the selected class · right erases · wheel: zoom · "
-                      "middle: pan")  # fmt: skip
+        hint = QLabel(
+            "Tick 'Fibre' for the fibres' class: a click at a fibre's centre marks it and "
+            "paints a disk of the fibre diameter (right click removes it). Drag to paint with "
+            "the brush (right drag erases) · wheel: zoom · middle: pan"
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray")
         cv.addWidget(hint)
-
-        # fibre centres: points, apart from the brush
-        self.mark_centres = QPushButton("Mark centres")
-        self.mark_centres.setCheckable(True)
-        self.mark_centres.setToolTip(
-            "On: a left click adds a fibre centre (+), a right click removes the nearest; "
-            "the brush is off"
-        )
-        self.mark_centres.toggled.connect(self._centre_mode)
-        self.dot = QDoubleSpinBox()
-        self.dot.setRange(0.5, 100.0)
-        self.dot.setDecimals(1)
-        self.dot.setSingleStep(0.5)
-        self.dot.setValue(2.0)
-        self.dot.setKeyboardTracking(False)
-        self.dot.setToolTip("Radius of the disk each centre is learnt as [pixels]")
-        self.dot.valueChanged.connect(self._centres_relearn)
-        self.centre_count = QLabel()
-        clear_centres = QPushButton("Clear centres of slice")
-        clear_centres.clicked.connect(self.clear_centres)
-        centre_box = QGroupBox("Fibre centres (touching fibres)")
-        cb = QFormLayout(centre_box)
-        cb.addRow(preset)
-        cb.addRow(self.mark_centres)
-        cb.addRow("Centre size [px]", self.dot)
-        cb.addRow("Centre class", self.centre_class)
-        cb.addRow("Fibre class", self.fibre_class)
-        cb.addRow(self.centre_count)
-        cb.addRow(clear_centres)
 
         # cross-sections split at the centres
         self.z_average = self._spin(
@@ -389,10 +406,10 @@ class InSegtWindow(RegionWindow):
         self.preview_objects.setToolTip(
             "Show the slice split at its centres (without the averaging over slices)"
         )
-        for w in (self.centre_threshold, self.split_distance):
-            w.valueChanged.connect(self._update_segmentation)
+        self.centre_threshold.valueChanged.connect(self._update_segmentation)
+        self.split_distance.valueChanged.connect(self._fibre_size_changed)
         self.preview_objects.toggled.connect(self._update_segmentation)
-        self.split_box = QGroupBox("Cross-sections (split at the centres)")
+        self.split_box = QGroupBox("Cross-sections (split at the marked centres)")
         sf = QFormLayout(self.split_box)
         sf.addRow("Average over ± [slices]", self.z_average)
         sf.addRow("Centre threshold", self.centre_threshold)
@@ -424,11 +441,11 @@ class InSegtWindow(RegionWindow):
         left = QVBoxLayout(self.controls)
         left.addWidget(model_box)
         left.addWidget(class_box, 1)
-        left.addWidget(centre_box)
         left.addWidget(self.split_box)
         left.addWidget(display_box)
         left.addWidget(self.apply_button)
         self._assemble(self.canvas)
+        self._fibre_size_changed()
         self._sync_classes()
         self.refresh_rois()
 
@@ -495,7 +512,7 @@ class InSegtWindow(RegionWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "InSegt", str(exc))
             return
-        stack, mask, n = self.stack, self.mask, len(self.classes)
+        stack, mask, n = self.stack, self.mask, self.n_labels
         key = (self.roi, self.axis, settings)
 
         def compute(progress):
@@ -503,7 +520,7 @@ class InSegtWindow(RegionWindow):
 
         def done(segmenter):
             self.segmenter, self._model_key = segmenter, key
-            segmenter.set_annotations(self.training(), n_classes=len(self.classes))
+            segmenter.set_annotations(self.training(), n_classes=self.n_labels)
             self._update_segmentation()
             self._show_model()
 
@@ -511,25 +528,46 @@ class InSegtWindow(RegionWindow):
 
     # --- classes ------------------------------------------------------------------------
 
+    @property
+    def n_labels(self) -> int:
+        """Labels the model learns: the classes and the hidden centre class."""
+        return len(self.classes) + 1
+
+    @property
+    def centre_label(self) -> int:
+        """The hidden class the marked centres are learnt as."""
+        return len(self.classes) + 1
+
+    def fibre_labels(self) -> list[int]:
+        """The labels of the classes ticked 'Fibre'."""
+        return [k for k, (_, _, fibre) in enumerate(self.classes, start=1) if fibre]
+
     def _sync_classes(self, select: int | None = None) -> None:
         current = self.class_list.indexOfTopLevelItem(self.class_list.currentItem())
         self.class_list.blockSignals(True)
         self.class_list.clear()
-        centre, fibre = self.centres() if self.centre_class.count() else (None, None)
-        for k, (name, color) in enumerate(self.classes, start=1):
-            role = "centres" if k == centre else "fibre" if k == fibre else ""
-            item = QTreeWidgetItem(["", name, role])
+        for name, color, fibre in self.classes:
+            item = QTreeWidgetItem(["", name, "Fibre"])
             item.setIcon(0, swatch(color))
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            item.setFlags(
+                item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            item.setCheckState(2, Qt.CheckState.Checked if fibre else Qt.CheckState.Unchecked)
+            item.setToolTip(2, "A click with this class marks a fibre: its centre and a disk")
             self.class_list.addTopLevelItem(item)
         row = select if select is not None else current
         row = min(max(row, 0), len(self.classes) - 1)
         self.class_list.setCurrentItem(self.class_list.topLevelItem(row))
         self.class_list.blockSignals(False)
-        self.canvas.set_colors([c for _, c in self.classes])
+        self.canvas.set_colors([c for _, c, _ in self.classes])
+        self._fibres_changed()
         self._class_selected()
-        self._sync_roles()
         self._enable()
+
+    def _fibres_changed(self) -> None:
+        self.canvas.fibre_labels = set(self.fibre_labels())
+        self.split_box.setEnabled(bool(self.fibre_labels()))
+        self._show_tool()
 
     def _class_selected(self) -> None:
         i = self.class_list.indexOfTopLevelItem(self.class_list.currentItem())
@@ -537,169 +575,63 @@ class InSegtWindow(RegionWindow):
         self._show_tool()
 
     def _show_tool(self) -> None:
-        """Say what the left button does, and show it with the cursor."""
+        """Say what the left button does."""
         if not hasattr(self, "tool"):
             return
         c = self.canvas
         name = self.classes[c.label - 1][0] if 0 < c.label <= len(self.classes) else ""
-        if c.centre_mode:
-            self.tool.setText("Marks fibre centres (brush off)")
+        brush = f"drag paints {name} ({self.brush.value()} px)"
+        if c.label in c.fibre_labels:
+            d = 2 * c.fibre_radius
+            self.tool.setText(f"Click marks a fibre (⌀ {d:g} px); {brush}")
             c.viewport().setCursor(Qt.CursorShape.CrossCursor)
         else:
-            self.tool.setText(f"Paints {name} ({self.brush.value()} px)")
+            self.tool.setText(brush[0].upper() + brush[1:])
             c.viewport().unsetCursor()
 
-    def _sync_roles(self) -> None:
-        """Refill the centre and fibre class lists, keeping the classes chosen by name."""
-        names = [n for n, _ in self.classes]
-        guesses = ((self.centre_class, ("centre", "center")), (self.fibre_class, ("fib",)))
-        for combo, guess in guesses:
-            current, chosen = combo.currentText(), combo.count() > 0
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("(none)", None)
-            for k, name in enumerate(names, start=1):
-                combo.addItem(name, k)
-            i = combo.findText(current) if chosen else -1  # "(none)" kept if chosen
-            if i < 0:  # first time or gone: the first class whose name says so
-                i = next((k for k, n in enumerate(names, 1) if n.lower().startswith(guess)), 0)
-            combo.setCurrentIndex(i)
-            combo.blockSignals(False)
-        self._roles_changed()
+    def fibre_diameter(self) -> float:
+        """The diameter a click paints: the fibre diameter, else twice the split distance."""
+        d = self.diameter.value()
+        return d if d > 0 else 2.0 * self.split_distance.value()
 
-    def centres(self) -> tuple[int | None, int | None]:
-        """The centre class and the fibre class (labels), None if not chosen."""
-        return self.centre_class.currentData(), self.fibre_class.currentData()
-
-    def _roles_changed(self) -> None:
-        centre, fibre = self.centres()
-        self.split_box.setEnabled(centre is not None)
-        for k in range(self.class_list.topLevelItemCount()):  # the role column
-            role = "centres" if k + 1 == centre else "fibre" if k + 1 == fibre else ""
-            self.class_list.blockSignals(True)
-            self.class_list.topLevelItem(k).setText(2, role)
-            self.class_list.blockSignals(False)
+    def _fibre_size_changed(self) -> None:
+        self.canvas.fibre_radius = self.fibre_diameter() / 2
         self._show_tool()
-        if self.segmenter is not None and self.centre_points:
-            self.segmenter.set_annotations(self.training())
-        self._show_centre_count()
-        self._update_segmentation()
-
-    def centre_preset(self) -> None:
-        """Classes Centre, Fibre and Matrix (replacing the classes and their strokes)."""
-        if self.annotations and (
-            QMessageBox.question(self, "InSegt", "Replace the classes? Their strokes are erased.")
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
-        self.annotations = {}
-        self.classes = [["Centre", "#D55E00"], ["Fibre", PALETTE[0]], ["Matrix", PALETTE[1]]]
-        self._classes_changed(select=0)
-        self.centre_class.setCurrentIndex(1)  # Centre
-        self.fibre_class.setCurrentIndex(2)  # Fibre
-
-    # --- fibre centres --------------------------------------------------------------------
-
-    def _centre_mode(self, on: bool) -> None:
-        if on and self.centres()[0] is None:  # a class to learn them as
-            names = [n.lower() for n, _ in self.classes]
-            if "centre" in names or "center" in names:
-                k = names.index("centre" if "centre" in names else "center") + 1
-            else:
-                self.classes.append(["Centre", "#D55E00"])
-                self._classes_changed()
-                k = len(self.classes)
-            self.centre_class.setCurrentIndex(self.centre_class.findData(k))
-        self.canvas.centre_mode = on
-        self.mark_centres.setText("Marking centres: click to add, right-click to remove"
-                                  if on else "Mark centres")  # fmt: skip
-        self._show_tool()
-
-    def annotated(self) -> list[int]:
-        """Slices with brush strokes or marked centres."""
-        marked = {k for k, pts in self.centre_points.items() if pts}
-        return sorted(set(self.annotations) | marked)
-
-    def training_labels(self, k: int) -> np.ndarray:
-        """The labels slice ``k`` is learnt from: its strokes, and its centres as small
-        disks of the centre class."""
-        labels = self.annotations.get(k)
-        labels = np.zeros(self.stack.shape[1:], np.uint8) if labels is None else labels.copy()
-        centre = self.centres()[0]
-        points = self.centre_points.get(k)
-        if centre is None or not points:
-            return labels
-        mask = self.slice_mask(k)
-        h, w = labels.shape
-        rad = self.dot.value()
-        for r, c in points:
-            r0, r1 = max(0, int(r - rad)), min(h, int(r + rad) + 1)
-            c0, c1 = max(0, int(c - rad)), min(w, int(c + rad) + 1)
-            rr = np.arange(r0, r1)[:, None] + 0.5 - r
-            cc = np.arange(c0, c1)[None, :] + 0.5 - c
-            disk = (rr * rr + cc * cc <= rad * rad) & mask[r0:r1, c0:c1]
-            labels[r0:r1, c0:c1][disk] = centre
-        return labels
-
-    def training(self) -> dict[int, np.ndarray]:
-        """The labels of every annotated slice (:meth:`training_labels`)."""
-        return {k: self.training_labels(k) for k in self.annotated()}
-
-    def _centres_changed(self) -> None:
-        k = self.slider.value()
-        if self.segmenter is not None:
-            self.segmenter.annotate(k, self.training_labels(k))
-            self._update_segmentation()
-        self._show_centre_count()
-        self._slice_text()
-        self._enable()
-
-    def _centres_relearn(self) -> None:
-        if self.segmenter is not None and self.centre_points:
-            self.segmenter.set_annotations(self.training())
-            self._update_segmentation()
-
-    def _show_centre_count(self) -> None:
-        if not hasattr(self, "centre_count"):
-            return
-        k = self.slider.value()
-        here = len(self.centre_points.get(k, []))
-        total = sum(len(p) for p in self.centre_points.values())
-        text = f"{here} centres on this slice, {total} in all"
-        if self.centres()[0] is None and total:
-            text += " (no centre class: not learnt)"
-        self.centre_count.setText(text)
-
-    def clear_centres(self) -> None:
-        k = self.slider.value()
-        if self.centre_points.get(k):
-            self.centre_points[k].clear()
-            self.canvas._draw_centres()
-            self._centres_changed()
+        self._relearn()
 
     def _diameter_changed(self) -> None:
         d = self.diameter.value()
-        if d <= 0:
-            return
-        self.sigmas.setText(", ".join(f"{max(0.5, f * d):.2g}" for f in (0.1, 0.2, 0.3)))
-        self.patch.setValue(max(3, int(round(0.9 * d)) | 1))
-        self.dot.setValue(max(1.0, round(0.2 * d * 2) / 2))
-        self.split_distance.setValue(max(1, int(round(d / 2))))
+        if d > 0:
+            self.sigmas.setText(", ".join(f"{max(0.5, f * d):.2g}" for f in (0.1, 0.2, 0.3)))
+            self.patch.setValue(max(3, int(round(0.9 * d)) | 1))
+            self.split_distance.blockSignals(True)
+            self.split_distance.setValue(max(1, int(round(d / 2))))
+            self.split_distance.blockSignals(False)
+        self._fibre_size_changed()
 
     def _class_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         if column != 0:
             return
         i = self.class_list.indexOfTopLevelItem(item)
-        name, color = self.classes[i]
+        name, color, _ = self.classes[i]
         chosen = QColorDialog.getColor(QColor(color), self, f"Colour of {name}")
         if chosen.isValid():
             self.classes[i][1] = chosen.name()
             self._sync_classes()
 
-    def _class_renamed(self, item: QTreeWidgetItem, _column: int) -> None:
+    def _class_edited(self, item: QTreeWidgetItem, column: int) -> None:
         i = self.class_list.indexOfTopLevelItem(item)
+        if column == 2:
+            fibre = item.checkState(2) == Qt.CheckState.Checked
+            if fibre != self.classes[i][2]:
+                self.classes[i][2] = fibre
+                self._fibres_changed()
+                self._drop_stray_centres()
+                self._relearn()
+                self._show_slice()
+            return
         name = item.text(1).strip()
-        if name and name not in (n for j, (n, _) in enumerate(self.classes) if j != i):
+        if name and name not in (n for j, (n, *_) in enumerate(self.classes) if j != i):
             self.classes[i][0] = name
         else:  # empty or taken: put the old name back
             self.class_list.blockSignals(True)
@@ -707,13 +639,13 @@ class InSegtWindow(RegionWindow):
             self.class_list.blockSignals(False)
 
     def add_class(self) -> None:
-        if len(self.classes) >= 255:
+        if len(self.classes) >= 254:  # and the hidden centre class
             return
-        names = {n for n, _ in self.classes}
+        names = {n for n, *_ in self.classes}
         k = len(self.classes) + 1
         while f"Class {k}" in names:
             k += 1
-        self.classes.append([f"Class {k}", PALETTE[len(self.classes) % len(PALETTE)]])
+        self.classes.append([f"Class {k}", PALETTE[len(self.classes) % len(PALETTE)], False])
         self._classes_changed(select=len(self.classes) - 1)
 
     def delete_class(self) -> None:
@@ -729,20 +661,95 @@ class InSegtWindow(RegionWindow):
         ):
             return
         del self.classes[i]
-        if label == self.centres()[0]:
-            self.centre_points = {}  # nothing to learn them as any more
         for k, a in list(self.annotations.items()):
             a[a == label] = 0
             a[a > label] -= 1
             if not a.any():
                 del self.annotations[k]
+        self._drop_stray_centres()
         self._classes_changed(select=i)
 
     def _classes_changed(self, select: int | None = None) -> None:
         if self.segmenter is not None:
-            self.segmenter.set_annotations(self.training(), n_classes=len(self.classes))
+            self.segmenter.set_annotations(self.training(), n_classes=self.n_labels)
         self._sync_classes(select)
         self._show_slice()
+
+    # --- marked fibres --------------------------------------------------------------------
+
+    def _drop_stray_centres(self, k: int | None = None) -> None:
+        """Forget the centres (of slice ``k``, or all) no longer on a fibre class."""
+        fibres = self.fibre_labels()
+        for j in [k] if k is not None else list(self.centre_points):
+            points = self.centre_points.get(j)
+            if not points:
+                continue
+            a = self.annotations.get(j)
+            if a is None:
+                points.clear()
+                continue
+            h, w = a.shape
+            keep = [
+                (r, c) for r, c in points if a[min(int(r), h - 1), min(int(c), w - 1)] in fibres
+            ]
+            points[:] = keep
+        self.canvas._draw_centres()
+
+    def annotated(self) -> list[int]:
+        """Slices with an annotation (strokes or marked fibres)."""
+        return sorted(self.annotations)
+
+    def training_labels(self, k: int) -> np.ndarray:
+        """The labels slice ``k`` is learnt from: its annotation, with a disk of the hidden
+        centre class (0.2 diameter) at each marked fibre, inside the fibre."""
+        labels = self.annotations.get(k)
+        labels = np.zeros(self.stack.shape[1:], np.uint8) if labels is None else labels.copy()
+        points = self.centre_points.get(k)
+        if not points:
+            return labels
+        fibre = np.isin(labels, self.fibre_labels()) & self.slice_mask(k)
+        h, w = labels.shape
+        rad = max(1.0, 0.2 * self.fibre_diameter())
+        for r, c in points:
+            r0, r1 = max(0, int(r - rad)), min(h, int(r + rad) + 1)
+            c0, c1 = max(0, int(c - rad)), min(w, int(c + rad) + 1)
+            rr = np.arange(r0, r1)[:, None] + 0.5 - r
+            cc = np.arange(c0, c1)[None, :] + 0.5 - c
+            disk = (rr * rr + cc * cc <= rad * rad) & fibre[r0:r1, c0:c1]
+            labels[r0:r1, c0:c1][disk] = self.centre_label
+        return labels
+
+    def training(self) -> dict[int, np.ndarray]:
+        """The labels of every annotated slice (:meth:`training_labels`)."""
+        return {k: self.training_labels(k) for k in self.annotated()}
+
+    def _relearn(self) -> None:
+        if getattr(self, "segmenter", None) is not None and any(self.centre_points.values()):
+            self.segmenter.set_annotations(self.training())
+            self._update_segmentation()
+
+    def shown_labels(self, labels: np.ndarray) -> np.ndarray:
+        """``labels`` with the hidden centre class given to the nearest fibre class (in
+        place); ``labels`` is one slice or a stack of them."""
+        hidden = labels == self.centre_label
+        if not hidden.any():
+            return labels
+        fibres = self.fibre_labels()
+        if len(fibres) <= 1:
+            labels[hidden] = fibres[0] if fibres else 0
+            return labels
+        for k in range(labels.shape[0]) if labels.ndim == 3 else [None]:
+            lab = labels if k is None else labels[k]
+            h = lab == self.centre_label
+            if not h.any():
+                continue
+            body = np.isin(lab, fibres)
+            if not body.any():
+                lab[h] = fibres[0]
+                continue
+            _, (ri, ci) = ndimage.distance_transform_edt(~body, return_indices=True)
+            lab[h] = lab[ri[h], ci[h]]
+        return labels
 
     # --- slices and strokes -------------------------------------------------------------
 
@@ -760,7 +767,6 @@ class InSegtWindow(RegionWindow):
         self.canvas.show_slice(self._grey(k), self.slice_mask(k), annotation, fit=fit)
         self.canvas.set_centres(self.centre_points.setdefault(k, []))
         self._update_segmentation()
-        self._show_centre_count()
         self._slice_text()
 
     def _slice_text(self, extra: str = "") -> None:
@@ -769,7 +775,10 @@ class InSegtWindow(RegionWindow):
             return
         start = self.roi.bounds(self.state.shape)[self.axis].start
         marks = ", ".join(str(start + i) for i in self.annotated()) or "none"
-        super()._slice_text(f"annotated: {marks}")
+        k = self.slider.value()
+        here = len(self.centre_points.get(k, []))
+        total = sum(len(p) for p in self.centre_points.values())
+        super()._slice_text(f"annotated: {marks}; fibres marked: {here} here, {total} in all")
 
     def _update_segmentation(self) -> None:
         if not hasattr(self, "canvas"):
@@ -784,10 +793,11 @@ class InSegtWindow(RegionWindow):
             prob = self.segmenter.probabilities(k)
             labels = (np.argmax(prob, axis=-1) + 1).astype(np.uint8)
             labels[prob.max(axis=-1) <= 0] = 0
-            centre, fibre = self.centres()
-            if self.preview_objects.isChecked() and centre is not None:
+            self.shown_labels(labels)
+            marked = any(self.centre_points.values())
+            if self.preview_objects.isChecked() and self.fibre_labels() and marked:
                 self.canvas.set_segmentation(None)
-                self.canvas.set_objects(self.split_slice(labels, prob[..., centre - 1]))
+                self.canvas.set_objects(self.split_slice(labels, prob[..., self.centre_label - 1]))
             else:
                 self.canvas.set_objects(None)
                 self.canvas.set_segmentation(labels)
@@ -795,11 +805,8 @@ class InSegtWindow(RegionWindow):
             QApplication.restoreOverrideCursor()
 
     def split_slice(self, labels: np.ndarray, centre_prob: np.ndarray) -> np.ndarray:
-        """Cross-sections of one slice: the centre and fibre classes split at the centres."""
-        centre, fibre = self.centres()
-        body = labels == centre
-        if fibre is not None:
-            body |= labels == fibre
+        """Cross-sections of one slice: the fibre classes split at the centres."""
+        body = np.isin(labels, self.fibre_labels())
         return split_by_probability(
             body, centre_prob, self.split_distance.value(), self.centre_threshold.value()
         )
@@ -812,6 +819,7 @@ class InSegtWindow(RegionWindow):
             self.annotations[k] = annotation
         else:
             self.annotations.pop(k, None)
+        self._drop_stray_centres(k)
         if self.segmenter is not None:
             self.segmenter.annotate(k, self.training_labels(k))
             self._update_segmentation()
@@ -835,49 +843,120 @@ class InSegtWindow(RegionWindow):
         if self.preview_objects.isChecked():
             self._update_segmentation()
 
+    # --- runs ---------------------------------------------------------------------------
+
+    def run_inputs(self) -> dict[str, np.ndarray]:
+        """The annotations, kept with the results so the run can be edited: the annotated
+        slices (indices in the region's slices), their annotations ``(m, H, W)`` uint8 and
+        the marked fibre centres ``(p, 3)`` (slice, row, column)."""
+        ks = self.annotated()
+        h, w = self.stack.shape[1:]
+        centres = [(k, r, c) for k in ks for r, c in self.centre_points.get(k, [])]
+        return {
+            "slices": np.array(ks, np.int32),
+            "annotations": np.array([self.annotations[k] for k in ks], np.uint8).reshape(
+                len(ks), h, w
+            ),
+            "centres": np.array(centres, np.float64).reshape(-1, 3),
+        }
+
+    def _restore_run(self, layer) -> str:
+        note = self._select_run_region(layer)
+        p = layer.params
+        names = list(p.get("classes") or getattr(layer, "classes", []))
+        if names:
+            colors = p.get("colors") or getattr(layer, "colors", None)
+            colors = colors or [PALETTE[i % len(PALETTE)] for i in range(len(names))]
+            fibre = p.get("fibre") or [n.lower().startswith("fib") for n in names]
+            self.classes = [[n, c, bool(f)] for n, c, f in zip(names, colors, fibre, strict=True)]
+            self._sync_classes(select=0)
+        if p.get("diameter") is not None:
+            self.diameter.setValue(float(p["diameter"]))  # first: it sets the scales below
+        self.sigmas.setText(", ".join(f"{v:g}" for v in p.get("sigmas", ())))
+        for spin, key in (
+            (self.branching, "branching"),
+            (self.layers, "layers"),
+            (self.patch, "patch_size"),
+            (self.samples, "training_samples"),
+            (self.z_average, "z_average"),
+            (self.split_distance, "min_distance"),
+        ):
+            if p.get(key) is not None:
+                spin.setValue(int(p[key]))
+        if p.get("centre_threshold") is not None:
+            self.centre_threshold.setValue(float(p["centre_threshold"]))
+        inputs = getattr(layer, "inputs", None)
+        if self.stack is None:
+            return note
+        if not inputs:
+            return (note + " " if note else "") + "Its annotations were not kept: draw again."
+        if note:
+            return note + " Its annotations are not restored."
+        for k, a in zip(inputs["slices"], inputs["annotations"], strict=True):
+            self.annotations[int(k)] = np.array(a, np.uint8)
+        for k, r, c in inputs["centres"]:
+            self.centre_points.setdefault(int(k), []).append((float(r), float(c)))
+        if self.annotated():
+            self.slider.setValue(self.annotated()[0])
+        self._show_slice()
+        self._enable()
+        if self.annotated():
+            self.build()
+        return ""
+
     # --- apply --------------------------------------------------------------------------
 
     def apply(self) -> None:
-        """Segment every slice of the region (in a thread), then emit ``resultReady``."""
+        """Segment every slice of the region (in a thread), then emit ``resultReady``: the
+        classes, and with marked fibres the cross-sections split at their centres."""
         seg, roi, axis = self.segmenter, self.roi, self.axis
         if seg is None or not self.annotated():
             return
         shape = self.state.shape
         classes = [list(c) for c in self.classes]
+        names = [n for n, *_ in classes]
         start = roi.bounds(shape)[axis].start
         s = seg.settings
         params = {
             "axis": AXES[axis],
             "annotated": [start + i for i in self.annotated()],
-            "centres": sum(len(p) for p in self.centre_points.values()),
+            "fibres_marked": sum(len(p) for p in self.centre_points.values()),
             "sigmas": list(s.sigmas),
             "branching": s.branching,
             "layers": s.layers,
             "patch_size": s.patch_size,
             "training_samples": s.training_samples,
-            "classes": [n for n, _ in classes],
+            "classes": names,
+            "colors": [c for _, c, _ in classes],
+            "fibre": [bool(f) for *_, f in classes],
+            "diameter": self.diameter.value(),
+            "z_average": self.z_average.value(),
+            "centre_threshold": self.centre_threshold.value(),
+            "min_distance": self.split_distance.value(),
         }
         color = self._region_color()
-        centre, fibre = self.centres()
+        marked = params["fibres_marked"] > 0
+        fibres = self.fibre_labels() if marked else []
+        tags = {**self._tags("insegt"), "parts": 2 if fibres else 1}
+        inputs = self.run_inputs()
+        centre = self.centre_label
         z_avg, threshold = self.z_average.value(), self.centre_threshold.value()
         distance = self.split_distance.value()
-        names = [n for n, _ in classes]
+        shown = self.shown_labels
 
         def compute(progress):
-            if centre is None:
-                labels = seg.segment_all(progress=progress)
+            if not fibres:
+                labels = shown(seg.segment_all(progress=progress))
                 return np.ascontiguousarray(np.moveaxis(labels, 0, axis)), None
             n = seg.n_slices
             labels, prob = seg.segment_all(lambda d, _: progress(d, 2 * n), centre)
+            shown(labels)
             objects = np.zeros(labels.shape, np.int32)
             offset = 0
             for k in range(n):
                 k0, k1 = max(0, k - z_avg), min(n, k + z_avg + 1)
                 p = prob[k0:k1].mean(axis=0, dtype=np.float32) / 255.0
-                body = labels[k] == centre
-                if fibre is not None:
-                    body |= labels[k] == fibre
-                lab = split_by_probability(body, p, distance, threshold)
+                lab = split_by_probability(np.isin(labels[k], fibres), p, distance, threshold)
                 objects[k] = np.where(lab > 0, lab + offset, 0)
                 offset += int(lab.max())
                 progress(n + k + 1, 2 * n)
@@ -891,20 +970,21 @@ class InSegtWindow(RegionWindow):
             layer = LabelLayer(
                 name=f"InSegt · {roi.name}",
                 region=roi.name,
-                params=params,
+                params={**params, **tags, "part": 0},
                 bounds=roi.bounds(shape),
                 labels=labels,
-                classes=[n for n, _ in classes],
-                colors=[c for _, c in classes],
+                classes=names,
+                colors=[c for _, c, _ in classes],
                 color=color,
+                inputs=inputs,
             )
             self.resultReady.emit(layer)
             if objects is None:
                 return
-            body = names[centre - 1] + (f" and {names[fibre - 1]}" if fibre else "")
+            body = " and ".join(names[k - 1] for k in fibres)
             summary = (
-                f"InSegt, 2D in slices along {AXES[axis]}: classes {body} split at the maxima "
-                f"of the {names[centre - 1]} probability (averaged over ±{z_avg} slices, "
+                f"InSegt, 2D in slices along {AXES[axis]}: {body} split at the maxima of the "
+                f"probability of the marked centres (averaged over ±{z_avg} slices, "
                 f"threshold {threshold:g}, min distance {distance} px)"
             )
             self.resultReady.emit(
@@ -913,16 +993,15 @@ class InSegtWindow(RegionWindow):
                     region=roi.name,
                     params={
                         **params,
-                        "centre_class": names[centre - 1],
-                        "fibre_class": names[fibre - 1] if fibre else None,
-                        "z_average": z_avg,
-                        "centre_threshold": threshold,
-                        "min_distance": distance,
+                        **tags,
+                        "part": 1,
+                        "fibre_classes": [names[k - 1] for k in fibres],
                     },
                     bounds=roi.bounds(shape),
                     labels=objects,
                     summary=summary,
                     color=color,
+                    inputs=inputs,
                 )
             )
 

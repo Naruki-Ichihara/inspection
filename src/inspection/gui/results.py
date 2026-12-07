@@ -142,6 +142,9 @@ class LabelLayer:
     """Colour of the result in lists: its region's colour when it was run."""
     stats: dict[str, dict[str, float]] = field(default_factory=dict)
     """Per class: ``count`` (voxels) and ``fraction`` of the labelled voxels."""
+    inputs: dict[str, np.ndarray] | None = None
+    """Arrays the run needs to be made again beyond its parameters (InSegt: the
+    annotations, :mod:`inspection.gui.runs`), or None."""
 
     def __post_init__(self):
         if not self.stats:
@@ -229,6 +232,8 @@ class ObjectLayer:
     """Rows of statistics, each ``count``, ``mean``, ``std``, ``p5``, ``p50``, ``p95``;
     by default ``"size (voxels)"`` of the objects. Producers may add rows (see
     :func:`describe`)."""
+    inputs: dict[str, np.ndarray] | None = None
+    """Arrays the run needs to be made again beyond its parameters, or None."""
 
     def __post_init__(self):
         if "size (voxels)" not in self.stats:

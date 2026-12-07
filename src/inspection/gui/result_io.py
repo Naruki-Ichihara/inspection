@@ -13,6 +13,10 @@ objects     ``labels`` (int32; Otsu, tracked fibres), ``line_points``, ``line_of
             fibres, if any)
 ========== ================================================================================
 
+A classes or objects result may also hold ``input_<name>`` arrays: what its run needs to
+be made again beyond its parameters (InSegt: the annotated slices, their annotations and
+the marked fibre centres; :mod:`inspection.gui.runs`).
+
 ``meta`` records the kind, name, region, parameters, display settings, the volume shape the
 result was made on (its arrays are in voxels of that volume, over ``bounds``) and the
 region itself (:func:`inspection.roi.to_dict`), so it can be restored with the result.
@@ -113,6 +117,8 @@ def save_result(
                 arrays["line_inferred"] = np.asarray(layer.inferred, bool)
     else:
         raise TypeError(f"cannot save a {type(layer).__name__}")
+    for key, values in (getattr(layer, "inputs", None) or {}).items():
+        arrays[f"input_{key}"] = values
     np.savez_compressed(path, meta=np.array(json.dumps(meta)), **arrays)
     return path
 
@@ -185,6 +191,9 @@ def load_result(
             )
         else:
             raise ValueError(f"{path}: unknown result kind {kind!r}")
+        inputs = {k[6:]: f[k] for k in f.files if k.startswith("input_")}
+        if inputs:
+            layer.inputs = inputs
     layer.color = meta["color"]
     layer.shown = meta["shown"]
     layer.opacity = meta["opacity"]

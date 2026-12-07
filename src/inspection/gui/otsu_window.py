@@ -152,6 +152,17 @@ class OtsuWindow(RegionWindow):
             "min_distance": self.min_distance.value() if self.split_box.isChecked() else None,
         }
 
+    def _restore_run(self, layer) -> str:
+        note = self._select_run_region(layer)
+        p = layer.params
+        self.phase.setCurrentIndex(self.phase.findData(bool(p.get("dark", False))))
+        if self.stack is not None and p.get("method") != "Otsu":
+            self.threshold.setValue(float(p["threshold"]))  # Otsu's: of the region as now
+        self.split_box.setChecked(p.get("min_distance") is not None)
+        if p.get("min_distance") is not None:
+            self.min_distance.setValue(int(p["min_distance"]))
+        return note
+
     def _region_reset(self) -> None:
         self.otsu = None
         self.preview = None
@@ -241,7 +252,7 @@ class OtsuWindow(RegionWindow):
         roi, axis, stack, shape = self.roi, self.axis, self.stack, self.state.shape
         masks = np.broadcast_to(self.mask, stack.shape)
         p = self.params()
-        params = {"axis": AXES[axis], **p}
+        params = {"axis": AXES[axis], **p, **self._tags("otsu"), "part": 0, "parts": 1}
         color = self._region_color()
 
         def compute(progress):

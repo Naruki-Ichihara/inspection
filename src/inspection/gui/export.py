@@ -1,4 +1,4 @@
-"""Export → Slices as TIFF: slices of the volume as RGB images, with the overlays shown.
+"""Export → Slices as TIFF: slices of the volume as images, with the overlays shown.
 
 A slice is rendered at one pixel per voxel: the grey values through the display window,
 and over them every result ticked in the Results panel, in list order, as it is drawn in
@@ -10,7 +10,8 @@ the 2D views (:func:`render_slice`):
 
 each with the layer's opacity. Centre lines (3D only) are not drawn. Slices are taken
 normal to z, y or x, optionally cropped to the bounding box of a region, and written one
-TIFF per slice or all in one multi-page TIFF (RGB, 8 bits per channel, uncompressed).
+TIFF per slice or all in one multi-page TIFF (8 bits per channel, uncompressed): RGB if
+an overlay is drawn, else one grey channel (a third of the size).
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from inspection.gui.results import LabelLayer, ObjectLayer, ResultLayer
 from inspection.gui.state import AXES, ViewerState
 from inspection.roi import in_plane_axes
 
-__all__ = ["ExportDialog", "export_slices", "render_slice"]
+__all__ = ["ExportDialog", "draws_overlays", "export_slices", "render_slice"]
 
 _PLANES = ("y–x", "z–x", "z–y")
 
@@ -84,14 +85,23 @@ def _layer_values(layer) -> tuple[np.ndarray, tuple[slice, slice, slice]]:
     return layer.labels, layer.bounds
 
 
+def draws_overlays(state: ViewerState) -> bool:
+    """Whether a result is drawn over the slices (shown, and not as 3D centre lines)."""
+    return any(
+        r.shown and not (isinstance(r, ObjectLayer) and r.draw == "lines") for r in state.results
+    )
+
+
 def render_slice(
     state: ViewerState,
     axis: int,
     index: int,
     crop: tuple[slice, slice, slice] | None = None,
     overlays: bool = True,
+    colour: bool = True,
 ) -> np.ndarray:
-    """One slice as an ``(H, W, 3)`` uint8 RGB image, one pixel per voxel.
+    """One slice as an ``(H, W, 3)`` uint8 RGB image, one pixel per voxel; with
+    ``colour=False``, the ``(H, W)`` grey image (no overlays).
 
     Parameters
     ----------
@@ -107,6 +117,8 @@ def render_slice(
         entry for ``axis`` is ignored. Default: the whole plane.
     overlays
         Draw the results that are shown.
+    colour
+        RGB; False: one grey channel, without overlays.
     """
     shape = state.shape
     ua, wa = in_plane_axes(axis)
@@ -117,6 +129,8 @@ def render_slice(
     take[axis] = index
     take[ua], take[wa] = cu, cw
     grey = _grey(state.volume[tuple(take)], state.window)
+    if not colour:
+        return grey
     rgb = np.repeat(grey[..., None], 3, axis=2).astype(np.float64) / 255.0
     if not overlays:
         return (rgb * 255.0 + 0.5).astype(np.uint8)
@@ -154,7 +168,8 @@ def export_slices(
     multipage: bool = False,
     progress=None,
 ) -> list[Path]:
-    """Write slices as RGB TIFF files.
+    """Write slices as TIFF files: RGB if an overlay is drawn (``overlays`` and
+    :func:`draws_overlays`), else grey, one channel.
 
     ``path`` is the multi-page file (``multipage=True``), or else the folder and file name
     prefix: slice ``k`` goes to ``<path>_<k>.tif`` (``k`` zero-padded, the index in the
@@ -167,21 +182,24 @@ def export_slices(
     path = Path(path)
     digits = max(4, len(str(state.shape[axis] - 1)))
     written: list[Path] = []
+    colour = overlays and draws_overlays(state)
+    photometric = "rgb" if colour else "minisblack"
     if multipage:
         path = path.with_suffix(".tif") if path.suffix.lower() not in (".tif", ".tiff") else path
-        first = render_slice(state, axis, indices[0], crop, overlays)
+        first = render_slice(state, axis, indices[0], crop, overlays, colour)
         big = first.nbytes * len(indices) > 2**32 - 2**25
         with tifffile.TiffWriter(path, bigtiff=big) as tif:
             for done, k in enumerate(indices, start=1):
-                image = first if done == 1 else render_slice(state, axis, k, crop, overlays)
-                tif.write(image, photometric="rgb", contiguous=True)
+                image = first if done == 1 else render_slice(state, axis, k, crop, overlays, colour)
+                tif.write(image, photometric=photometric, contiguous=True)
                 if progress is not None:
                     progress(done, len(indices))
         return [path]
     stem = path.with_suffix("") if path.suffix.lower() in (".tif", ".tiff") else path
     for done, k in enumerate(indices, start=1):
         out = stem.parent / f"{stem.name}_{k:0{digits}d}.tif"
-        tifffile.imwrite(out, render_slice(state, axis, k, crop, overlays), photometric="rgb")
+        image = render_slice(state, axis, k, crop, overlays, colour)
+        tifffile.imwrite(out, image, photometric=photometric)
         written.append(out)
         if progress is not None:
             progress(done, len(indices))
@@ -239,6 +257,7 @@ class ExportDialog(QDialog):
 
         self.overlays = QCheckBox("Draw the results shown over the slices")
         self.overlays.setChecked(True)
+        self.overlays.toggled.connect(self._range_changed)
         self.one_file = QRadioButton("One multi-page TIFF")
         self.per_slice = QRadioButton("One TIFF per slice")
         files = QButtonGroup(self)
@@ -322,7 +341,10 @@ class ExportDialog(QDialog):
             text = (
                 f"The slice shown ({a} = {self.state.slices[self.axis()]}) is outside the extent."
             )
-        self.info.setText(f"{text}; RGB, 8 bits, one pixel per voxel.")
+        overlays = getattr(self, "overlays", None)  # None while the dialog is built
+        colour = (overlays is None or overlays.isChecked()) and draws_overlays(self.state)
+        kind = "RGB, 8 bits" if colour else "grey, 8 bits (nothing drawn over it)"
+        self.info.setText(f"{text}; {kind}, one pixel per voxel.")
 
     def _suggest_path(self) -> None:
         text = self.path.text().strip()

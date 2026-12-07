@@ -7,13 +7,17 @@ opacity, the statistics of every map and the parameters of the run. A segmentati
 statistics are the voxels of each class. Separate objects
 (:class:`~inspection.gui.results.ObjectLayer`) are drawn in cycling colours; their
 statistics are the number of objects and their sizes.
+
+**Edit** (or a double click) opens the tool that made the selected result with the
+settings of its run; running it again replaces the run's results
+(:mod:`inspection.gui.runs`).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QBrush, QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -41,12 +45,14 @@ from inspection.gui.results import (
     ResultLayer,
     default_range,
 )
+from inspection.gui.runs import outdated, tool_of
 from inspection.gui.state import ViewerState
 
 __all__ = ["ResultsPanel"]
 
 _STATS = ("mean", "std", "p5", "p50", "p95")
 _CLASS_STATS = ("voxels", "fraction")
+_OUTDATED = "#c62828"  # red: made from a result made again since
 
 
 def _colorbar(cmap: str, width: int = 220, height: int = 12) -> QPixmap:
@@ -73,6 +79,7 @@ class ResultsPanel(QWidget):
 
     displayChanged = Signal()
     exportRequested = Signal()
+    editRequested = Signal(object)
 
     def __init__(self, state: ViewerState, parent: QWidget | None = None):
         super().__init__(parent)
@@ -83,6 +90,13 @@ class ResultsPanel(QWidget):
         self.list.setRootIsDecorated(False)
         self.list.itemChanged.connect(self._on_item_changed)
         self.list.currentItemChanged.connect(lambda *_: self.show_selected())
+        self.list.itemDoubleClicked.connect(lambda *_: self._edit())
+        self.edit_button = QPushButton("Edit...")
+        self.edit_button.setToolTip(
+            "Open the tool that made the selected result with its settings; running it "
+            "again replaces the result"
+        )
+        self.edit_button.clicked.connect(self._edit)
         self.delete_button = QPushButton("Delete")
         self.delete_button.clicked.connect(self.delete_selected)
         self.export_button = QPushButton("Export...")
@@ -127,6 +141,11 @@ class ResultsPanel(QWidget):
         self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.outdated: dict[int, str] = {}
+        self.stale_info = QLabel()
+        self.stale_info.setWordWrap(True)
+        self.stale_info.setStyleSheet(f"color: {_OUTDATED}")
+        self.stale_info.setVisible(False)
         self.stats_box = QGroupBox("Statistics")
         v = QVBoxLayout(self.stats_box)
         v.addWidget(self.table)
@@ -135,7 +154,9 @@ class ResultsPanel(QWidget):
         runs = QGroupBox("Runs")
         rv = QVBoxLayout(runs)
         rv.addWidget(self.list)
+        rv.addWidget(self.stale_info)
         buttons = QHBoxLayout()
+        buttons.addWidget(self.edit_button)
         buttons.addWidget(self.export_button)
         buttons.addWidget(self.delete_button)
         rv.addLayout(buttons)
@@ -168,11 +189,17 @@ class ResultsPanel(QWidget):
         )
         self.list.blockSignals(True)
         self.list.clear()
-        for layer in self.state.results:
-            item = QTreeWidgetItem([layer.name])
+        self.outdated = outdated(self.state.results)
+        for i, layer in enumerate(self.state.results):
+            why = self.outdated.get(i)
+            item = QTreeWidgetItem([f"! {layer.name}" if why else layer.name])
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, Qt.CheckState.Checked if layer.shown else Qt.CheckState.Unchecked)
-            item.setToolTip(0, layer.name)
+            if why:
+                item.setForeground(0, QBrush(QColor(_OUTDATED)))
+                item.setToolTip(0, f"{layer.name}: out of date. {why} Edit and run it again.")
+            else:
+                item.setToolTip(0, layer.name)
             self.list.addTopLevelItem(item)
         row = select if select is not None else current
         if self.state.results:
@@ -186,6 +213,8 @@ class ResultsPanel(QWidget):
         has = layer is not None
         for w in (self.display_box, self.stats_box, self.delete_button, self.export_button):
             w.setEnabled(has)
+        self.edit_button.setEnabled(has and tool_of(layer) is not None)
+        self._show_outdated()
         widgets = (self.output, self.cmap, self.lo, self.hi, self.opacity)
         for w in widgets:
             w.blockSignals(True)
@@ -228,6 +257,13 @@ class ResultsPanel(QWidget):
         finally:
             for w in widgets:
                 w.blockSignals(False)
+
+    def _show_outdated(self) -> None:
+        """Under the list: why the selected result is out of date, if it is."""
+        item = self.list.currentItem()
+        why = self.outdated.get(self.list.indexOfTopLevelItem(item)) if item else None
+        self.stale_info.setText(f"Out of date: {why} Edit and run it again." if why else "")
+        self.stale_info.setVisible(bool(why))
 
     def _show_labels(self, layer: LabelLayer) -> None:
         self.output.addItem("Classes", "labels")
@@ -329,11 +365,16 @@ class ResultsPanel(QWidget):
         self.show_selected()
         self.displayChanged.emit()
 
+    def _edit(self) -> None:
+        layer = self._current()
+        if layer is not None and tool_of(layer) is not None:
+            self.editRequested.emit(layer)
+
     def delete_selected(self) -> None:
         layer = self._current()
         if layer is None:
             return
-        row = self.state.results.index(layer)
+        row = next(i for i, r in enumerate(self.state.results) if r is layer)
         del self.state.results[row]
         self.sync(select=row)
         self.displayChanged.emit()

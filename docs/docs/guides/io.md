@@ -84,3 +84,31 @@ with zipfile.ZipFile("session.inscene") as zf:
 
 `inspection.gui.scene_io.save_scene(path, state)` and `load_scene(path)` do the same in
 code. A result taken out of the archive opens with File → Import results.
+
+## Editing a run
+
+Every result remembers the tool that made it and the settings of its run. In the Results
+panel, **Edit...** (or a double click on a result) opens that tool with those settings:
+the region and plane, the thresholds and scales, the inputs taken from other results.
+A bar at the top of the tool says which result is being edited. Running the tool again
+**replaces** the run's results in place, keeping their position in the list and their
+display (colours, range, opacity); **New run instead** stops editing, so that the next
+run is added as a new result.
+
+The results of one run are replaced together: InSegt's classes and cross-sections, or the
+reconstructed classes and fibres. If a run no longer makes one of them (InSegt without
+marked fibres gives no cross-sections), it is removed.
+
+InSegt needs more than settings to run again: its annotations. They are kept with both of
+its results, saved with them in a scene or a result file (the `input_` arrays), and
+brought back by Edit with the classes and the marked fibres; the model is then built
+again. If the region has changed shape since the run, only the settings come back.
+
+A result made on a region or from another result that is gone opens with what is left,
+and a message says what is missing.
+
+A result made from another (UD fibre tracking from cross-sections and an orientation,
+a reconstruction from tracked fibres) is not made again when that one is. It is marked
+out of date instead: its name turns red with "!", and selecting it says which input has
+been made again. Whatever was made from an out-of-date result is marked too. Edit it and
+run it again to bring it up to date.

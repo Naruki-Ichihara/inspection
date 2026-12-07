@@ -79,54 +79,59 @@ segmented again in a fraction of a second.
 Memory: the features of one slice take $60 \cdot \mathrm{len}(\sigma)$ bytes per pixel
 (720 MB for a 2000 × 2000 slice at three scales).
 
-## Touching fibres: a centre class
+## Touching fibres: marked centres
 
 Where fibres touch without a visible boundary, a class of the pixels (fibre or matrix)
-cannot tell them apart. A **centre class** turns the separation into a classification:
-mark the centre of each fibre with a small dot, including in the dense clusters, besides
-the fibre bodies and the matrix. The dictionary then learns how a fibre centre looks
-from its neighbourhood, touching or not, and the maxima of the centre probability become
-the markers of a watershed that splits the fibre classes into cross-sections
-(`inspection.segmentation.split_by_probability`):
+cannot tell them apart. Marking the **centre** of each fibre, including in the dense
+clusters, turns the separation into a classification: the centres are learnt as a class
+of their own, a small disk inside each fibre. The dictionary then learns how a fibre
+centre looks from its neighbourhood, touching or not, and the maxima of the centre
+probability become the markers of a watershed that splits the fibre classes into
+cross-sections (`inspection.segmentation.split_by_probability`):
 
 ```python
 from inspection.segmentation import split_by_probability
 
-labels, centre = seg.segment_all(probability_of=1)       # centre class 1, uint8 0 ... 255
+# classes 1 Fibre, 2 Matrix; the centres learnt as class 3
+labels, centre = seg.segment_all(probability_of=3)       # uint8 0 ... 255
 p = centre[k - 2 : k + 3].mean(axis=0) / 255.0           # averaged over ±2 slices (UD)
-objects = split_by_probability(np.isin(labels[k], (1, 2)), p, min_distance=5, threshold=0.3)
+objects = split_by_probability(np.isin(labels[k], (1, 3)), p, min_distance=5, threshold=0.3)
 ```
 
+A centre needs a small disk rather than one pixel: neighbouring pixels have nearly the
+same patch, so only a target of some width makes the probability peak at the centre.
 Averaging the centre probability over a few slices along the fibres uses their
-continuity in a unidirectional material. On a unidirectional sample (fibres about 10 px
-across), centre markers learnt only from isolated fibres already cut the cross-sections
-left merged (larger than 1.6 times the typical one) from 3.8 % to 2.4 % against the
-maxima of the distance map; centres marked in the clusters should do better.
+continuity in a unidirectional material.
 
 The appearance of a fibre depends on its diameter in pixels, so the scales follow it: the
 feature scales about 0.1, 0.2 and 0.3 of the diameter, the patch about 0.9 of it, the
-centre dots 0.2 and the smallest distance between centres 0.5.
+centre disks 0.2 and the smallest distance between centres 0.5.
 
 ## In the viewer
 
 Analysis → Segmentation → InSegt opens the plugin in its own window. Choose a region and
 the plane of its slices (normal to the region's axis by default, or to z, y or x), name
-the classes
-(click a colour to change it, double-click a name to rename it), draw with the left button
-(the right button erases), and press **Build model**: from then on every stroke updates the
-segmentation of the slice shown. **Apply to region** segments every slice of the region
-and adds the result to the Results panel, with the voxel count and fraction of each class.
+the classes (click a colour to change it, double-click a name to rename it), paint by
+dragging with the left button (the right button erases), and press **Build model**: from
+then on every stroke updates the segmentation of the slice shown. **Apply to region**
+segments every slice of the region and adds the result to the Results panel, with the
+voxel count and fraction of each class.
 
-For touching fibres, the **Fibre centres** box is apart from the brush: **Centre / Fibre /
-Matrix** sets three classes, and while **Mark centres** is on, a left click adds a fibre
-centre (drawn as a red cross) and a right click removes the nearest; the brush is off.
-The centres are learnt as small disks (*Centre size*) of the centre class, over the
-brush strokes of the same slice; turning Mark centres on without a centre class adds one.
-A **fibre diameter** sets the feature scales, patch, centre size and split distance from
-it. Under *Cross-sections*, the averaging over slices, the centre threshold and the
-smallest distance between centres are set, and *Preview cross-sections* shows the slice
-split at its centres. Apply then also adds the cross-sections, one label per fibre and
-slice, ready for Analysis → UD fibre tracking.
+A class ticked **Fibre** (the default *Fibre* class is) marks fibres with a click: a
+click at a fibre's centre paints a disk of the **fibre diameter** as that class and keeps
+the centre (a red cross); a right click on a marked fibre removes it, centre and disk.
+A drag still paints with the brush, to correct the disks. The centres are learnt as a
+hidden class (a disk of 0.2 diameter inside each fibre), which the segmentation shows as
+the fibre class around it; a centre whose pixel is erased or painted another class is
+forgotten. The fibre diameter also sets the feature scales, patch and split distance;
+left "by hand", a click paints a disk of twice the split distance. Under
+*Cross-sections*, the averaging over slices, the centre threshold and the smallest
+distance between centres are set, and *Preview cross-sections* shows the slice split at
+its centres. With marked fibres, Apply also adds the cross-sections, one label per fibre
+and slice, ready for Analysis → UD fibre tracking.
+
+The annotations (strokes and marked fibres) are kept with the results, so Results →
+Edit brings them back to change them and run again (see Reading and writing).
 
 [^1]: A. B. Dahl and V. A. Dahl, "Dictionary based image segmentation", *Scandinavian
     Conference on Image Analysis* (SCIA), 2015.

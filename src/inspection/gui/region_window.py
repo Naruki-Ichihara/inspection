@@ -3,7 +3,9 @@
 :class:`RegionWindow` is a window that works on the slices of one region: a region picker,
 the plane of the slices (normal to the region's axis by default, or to any array axis),
 a slice slider, a computation in a thread with progress, and ``resultReady`` for the
-result. :class:`SliceCanvas` shows one slice (grey, dimmed outside the region) with
+result. A window can also take an earlier run back (:meth:`SliceWindow.edit`, from
+Results → Edit): its settings are restored, and running again replaces the run's results.
+:class:`SliceCanvas` shows one slice (grey, dimmed outside the region) with
 overlays, zoomed by the wheel and panned by the middle button.
 """
 
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsView,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -35,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from inspection.gui.results import OBJECT_COLORS
+from inspection.gui.runs import TOOLS, new_run
 from inspection.gui.state import AXES, ViewerState
 from inspection.gui.worker import start_read
 from inspection.roi import Roi
@@ -185,6 +189,10 @@ class SliceWindow(QMainWindow):
     canvas, set ``self.stack``, ``self.mask``, ``self.axis`` and ``self.first`` (the
     volume index of slice 0) and implement :meth:`_show_slice` and :meth:`_enable`.
     ``resultReady`` carries a finished result; :meth:`_run` computes in a thread.
+
+    :meth:`edit` takes an earlier run back (subclasses implement :meth:`_restore_run`);
+    while it is edited, the results made carry its run id (:meth:`_tags`), so they replace
+    it. "New run instead" stops editing.
     """
 
     resultReady = Signal(object)
@@ -213,12 +221,25 @@ class SliceWindow(QMainWindow):
         self.busy.setStyleSheet("color: gray")
         self.busy.setWordWrap(True)
         self.controls = QWidget()
+        self.editing = None  # a result of the run being edited, or None
+        self.edit_info = QLabel()
+        self.edit_info.setWordWrap(True)
+        new = QPushButton("New run instead")
+        new.setToolTip("Stop editing: running adds a new result instead of replacing")
+        new.clicked.connect(self.stop_editing)
+        self.edit_bar = QWidget()
+        self.edit_bar.setStyleSheet("background: #fff4d6")
+        eb = QHBoxLayout(self.edit_bar)
+        eb.addWidget(self.edit_info, 1)
+        eb.addWidget(new)
+        self.edit_bar.setVisible(False)
 
     def _assemble(self, canvas: QWidget) -> None:
         """Lay out ``self.controls`` on the left and the canvas with the slider."""
         side = QWidget()
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
+        sv.addWidget(self.edit_bar)
         scroll = QScrollArea()  # the controls may be taller than the screen
         scroll.setWidget(self.controls)
         scroll.setWidgetResizable(True)
@@ -257,6 +278,36 @@ class SliceWindow(QMainWindow):
 
     def _enable(self) -> None:
         raise NotImplementedError
+
+    # --- editing a run -------------------------------------------------------------------
+
+    def edit(self, layer) -> str:
+        """Take back the run of ``layer`` (which has a run id): its settings into the form;
+        what is run from now on replaces it. Returns what could not be restored, or ""."""
+        self.editing = layer
+        note = self._restore_run(layer)
+        self.edit_info.setText(f"Editing <b>{layer.name}</b>: running again replaces it.")
+        self.edit_bar.setVisible(True)
+        return note
+
+    def _restore_run(self, layer) -> str:
+        """Put the settings of the run of ``layer`` into the form; return what could not be
+        restored, or ""."""
+        raise NotImplementedError
+
+    def stop_editing(self) -> None:
+        self.editing = None
+        self.edit_bar.setVisible(False)
+
+    def _tags(self, tool: str) -> dict:
+        """``tool`` and ``run`` for the parameters of the results about to be made: the run
+        edited, if it is still among the results, else a new one."""
+        assert tool in TOOLS
+        run = None if self.editing is None else self.editing.params.get("run")
+        if run is None or not any(r.params.get("run") == run for r in self.state.results):
+            self.stop_editing()
+            run = new_run()
+        return {"tool": tool, "run": run}
 
     # --- slices -------------------------------------------------------------------------
 
@@ -342,6 +393,7 @@ class SliceWindow(QMainWindow):
         if self._thread is not None:
             self._stop()
             self._thread.wait()
+        self.stop_editing()
         super().closeEvent(event)
 
 
@@ -401,6 +453,8 @@ class RegionWindow(SliceWindow):
 
     def _region_changed(self) -> None:
         roi = self.region.currentData()
+        if self.editing is not None and self.region.currentIndex() >= 0 and self.isVisible():
+            self.stop_editing()  # another region chosen: no longer the run edited
         if same_shape(roi, self.roi):
             self.roi = roi
             return
@@ -432,6 +486,32 @@ class RegionWindow(SliceWindow):
         self._reset_slider()
         self._show_slice(fit=True)
         self._enable()
+
+    def _select_run_region(self, layer) -> str:
+        """Load the region and plane a run of ``layer`` was made on: the region of its name
+        and bounds, else of its bounds, else of its name. Returns "" if it was found
+        unchanged, else what is wrong (the slices are then of another region, or none)."""
+        s = self.state
+        rois = s.rois if s.volume is not None else []
+        bounds = tuple(layer.bounds)
+        same = [i for i, r in enumerate(rois) if tuple(r.bounds(s.shape)) == bounds]
+        named = [i for i, r in enumerate(rois) if r.name == layer.region]
+        both = [i for i in same if i in named]
+        index = (both or same or named or [None])[0]
+        if index is None:
+            return f"The region {layer.region} is gone."
+        axis = AXES.index(layer.params.get("axis", "z"))
+        self.region.blockSignals(True)
+        self.region.setCurrentIndex(index)
+        self.region.blockSignals(False)
+        self.roi = rois[index]
+        self.plane.blockSignals(True)
+        self.plane.setCurrentIndex(axis)
+        self.plane.blockSignals(False)
+        self._load()
+        if not same:
+            return f"The region {layer.region} has changed since the run."
+        return ""
 
     def _region_color(self) -> str:
         if self.roi in self.state.rois:

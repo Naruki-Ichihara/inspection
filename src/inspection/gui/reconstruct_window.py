@@ -37,6 +37,7 @@ from inspection.gui.region_window import (
     swatch,
 )
 from inspection.gui.results import LabelLayer, ObjectLayer, describe
+from inspection.gui.runs import same_run
 from inspection.gui.state import ViewerState
 from inspection.plugin.ud_fiber_track.reconstruct import reconstruct, volume_fraction
 
@@ -156,12 +157,39 @@ class ReconstructWindow(SliceWindow):
         for r in self.state.results:
             if usable(r):
                 self.source.addItem(swatch(r.color), r.name, r)
-                if r is current:
+                if same_run(r, current) and index < 0:
                     index = self.source.count() - 1
         self.source.setCurrentIndex(index if index >= 0 else (0 if self.source.count() else -1))
         self.source.blockSignals(False)
-        if index < 0:
+        if index < 0 or self.source.currentData() is not current:
+            self._source_changed()  # gone, or its run made again
+
+    def _restore_run(self, layer) -> str:
+        p = layer.params
+        self.refresh()
+        run, part, name = p.get("source_run"), p.get("source_part", 0), p.get("source")
+        i = next(
+            (
+                j
+                for j in range(self.source.count())
+                if run is not None
+                and self.source.itemData(j).params.get("run") == run
+                and self.source.itemData(j).params.get("part", 0) == part
+            ),
+            next((j for j in range(self.source.count()) if self.source.itemText(j) == name), -1),
+        )
+        note = ""
+        if i < 0:
+            note = f"Its fibres, {name}, are gone."
+        else:
+            self.source.blockSignals(True)
+            self.source.setCurrentIndex(i)
+            self.source.blockSignals(False)
             self._source_changed()
+        for spin, key in ((self.diameter, "diameter"), (self.gap, "gap")):
+            if p.get(key) is not None:
+                spin.setValue(float(p[key]))
+        return note
 
     def reset(self) -> None:
         """The volume changed: forget the fibres."""
@@ -242,6 +270,7 @@ class ReconstructWindow(SliceWindow):
             return
         lines, shape = self.lines, self.stack.shape
         d, gap = self.diameter.value(), self.gap.value()
+        tags = self._tags("reconstruct")
 
         def compute(progress):
             return reconstruct(*lines, shape, d, gap, progress=progress)
@@ -255,16 +284,21 @@ class ReconstructWindow(SliceWindow):
             params = {
                 "axis": "z",
                 "source": layer.name,
+                "source_run": layer.params.get("run"),
+                "source_part": layer.params.get("part", 0),
+                "source_made": layer.params.get("made"),
                 "diameter": d,
                 "gap": gap,
                 "reconstructed": True,
+                **tags,
+                "parts": 2,
             }
             classes = np.where(labels > 0, 1, 2).astype(np.uint8)
             self.resultReady.emit(
                 LabelLayer(
                     name=f"Reconstructed · {layer.region}",
                     region=layer.region,
-                    params=params,
+                    params={**params, "part": 0},
                     bounds=layer.bounds,
                     labels=classes,
                     classes=["Fibre", "Matrix"],
@@ -277,7 +311,7 @@ class ReconstructWindow(SliceWindow):
                 ObjectLayer(
                     name=f"Fibres (reconstructed) · {layer.region}",
                     region=layer.region,
-                    params={**params, "tracked": True},
+                    params={**params, "tracked": True, "part": 1},
                     bounds=layer.bounds,
                     labels=labels,
                     summary=f"Fibres reconstructed {how}; fibre volume fraction {vf:.3f}.",

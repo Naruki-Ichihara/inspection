@@ -95,7 +95,25 @@ def test_crop(state):
     np.testing.assert_array_equal(img, render_slice(state, 0, 2, overlays=False)[1:4, 2:7])
 
 
+def test_export_files_grey_without_overlays(state, tmp_path):
+    (f,) = export_slices(state, 0, [2], tmp_path / "g")
+    img = tifffile.imread(f)  # nothing drawn: one grey channel
+    assert img.shape == (6, 8)
+    np.testing.assert_array_equal(img, render_slice(state, 0, 2)[..., 0])
+    (one,) = export_slices(state, 2, range(8), tmp_path / "g.tif", multipage=True)
+    assert tifffile.imread(one).shape == (8, 4, 6)
+    labels = np.ones((4, 6, 8), np.int32)
+    b = (slice(0, 4), slice(0, 6), slice(0, 8))
+    state.results.append(ObjectLayer("o", "r", {}, b, labels, draw="voxels"))
+    state.results[0].shown = False  # hidden: still grey
+    assert tifffile.imread(export_slices(state, 0, [2], tmp_path / "h")[0]).ndim == 2
+    (f,) = export_slices(state, 0, [2], tmp_path / "k", overlays=False)
+    assert tifffile.imread(f).ndim == 2
+
+
 def test_export_files(state, tmp_path):
+    b = (slice(0, 4), slice(0, 6), slice(0, 8))
+    state.results.append(ObjectLayer("o", "r", {}, b, np.ones((4, 6, 8), np.int32)))
     calls = []
     files = export_slices(state, 0, [1, 2], tmp_path / "s", progress=lambda d, t: calls.append(d))
     assert [f.name for f in files] == ["s_0001.tif", "s_0002.tif"] and calls == [1, 2]

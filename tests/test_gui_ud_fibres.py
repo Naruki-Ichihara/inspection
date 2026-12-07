@@ -226,3 +226,45 @@ def test_volume_change_forgets_the_input(setup, qtbot):
     w.set_volume(vol[:10])
     assert uw.result is None and uw.source.count() == 0
     assert not uw.run_button.isEnabled()
+
+
+def test_edit_a_tracking_run_and_its_otsu_input(setup, qtbot, monkeypatch):
+    w, uw, _ = setup
+    monkeypatch.setattr(type(w), "_bring_up", staticmethod(lambda window: None))  # off screen
+    uw.max_gap.setValue(5)
+    run(uw, qtbot)
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    otsu, fibres = w.state.results
+    assert fibres.params["tool"] == "ud_fibres"
+    assert fibres.params["source_run"] == otsu.params["run"]
+
+    # the Otsu input made again in place: tracking keeps it as its input
+    ow = w.otsu_window
+    assert ow.edit(otsu) == "" and ow.min_distance.value() == 3
+    with qtbot.waitSignal(ow.resultReady, timeout=30000):
+        ow.apply()
+    qtbot.waitUntil(lambda: ow._thread is None)
+    assert w.state.results[0] is not otsu and len(w.state.results) == 2
+    assert uw.layer is w.state.results[0]
+    # the fibres were made from the old Otsu: out of date, red with "!"
+    panel = w.results_panel
+    item = panel.list.topLevelItem(1)
+    assert item.text(0) == f"! {fibres.name}" and item.foreground(0).color().name() == "#c62828"
+    assert not panel.list.topLevelItem(0).text(0).startswith("!")
+    panel.list.setCurrentItem(item)
+    assert "made again" in panel.stale_info.text() and panel.stale_info.isVisibleTo(panel)
+
+    # Edit the fibres: their settings and inputs come back; Save replaces them
+    uw.max_gap.setValue(1)
+    uw.diameter.setValue(5.0)
+    w.edit_result(fibres)
+    assert uw.editing is fibres and uw.max_gap.value() == 5 and uw.diameter.value() == 9.0
+    assert uw.source.currentData() is w.state.results[0] and uw.result is None
+    run(uw, qtbot)
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    results = w.state.results
+    assert len(results) == 2 and results[1].params["run"] == fibres.params["run"]
+    assert results[1] is not fibres
+    assert not panel.list.topLevelItem(1).text(0).startswith("!")  # made again: up to date

@@ -40,6 +40,7 @@ from inspection.gui.region_window import same_shape
 from inspection.gui.result_io import load_result, save_result
 from inspection.gui.results import MapImage, ObjectLayer, line_polydata
 from inspection.gui.roi_overlay import lines_2d, lines_3d
+from inspection.gui.runs import TOOLS, new_run, place, tool_of
 from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
 from inspection.gui.scene_io import load_scene, save_scene
 from inspection.gui.settings import AppSettings, SettingsDialog
@@ -142,6 +143,7 @@ class MainWindow(QMainWindow):
         self.results_panel = ResultsPanel(self.state)
         self.results_panel.displayChanged.connect(self._refresh_results)
         self.results_panel.exportRequested.connect(lambda: self.export_result())
+        self.results_panel.editRequested.connect(self.edit_result)
         self.results_dock = QDockWidget("Results", self)
         self.results_dock.setObjectName("results")
         self.results_dock.setWidget(self.results_panel)
@@ -231,7 +233,7 @@ class MainWindow(QMainWindow):
         orientation = QAction("&Orientation...", self)
         orientation.setShortcut("Ctrl+Shift+O")
         orientation.setStatusTip("Fibre orientation from the structure tensor, in a region")
-        orientation.triggered.connect(self.run_orientation)
+        orientation.triggered.connect(lambda: self.run_orientation())  # not `checked`
         analysis_menu.addAction(orientation)
         composites = QAction("&Composites...", self)
         composites.setShortcut("Ctrl+Shift+C")
@@ -332,11 +334,17 @@ class MainWindow(QMainWindow):
 
     # --- regions of interest ----------------------------------------------------------
 
-    def run_orientation(self) -> None:
-        """Analysis → Orientation: options, run, then the result joins the Results panel."""
+    def run_orientation(self, edit=None) -> None:
+        """Analysis → Orientation: options, run, then the result joins the Results panel.
+        With ``edit`` (an orientation result), its settings are restored and the result
+        replaces it."""
         if self.state.volume is None:
             return
         dialog = OrientationDialog(self.state, self)
+        if edit is not None:
+            note = dialog.restore(edit)
+            if note:
+                QMessageBox.information(self, "Orientation", note)
         accepted = dialog.exec() == OrientationDialog.DialogCode.Accepted
         layer = dialog.layer
         dialog.deleteLater()
@@ -345,12 +353,39 @@ class MainWindow(QMainWindow):
         roi_names = [r.name for r in self.state.rois]
         if layer.region in roi_names:
             layer.color = self.state.roi_colors[roi_names.index(layer.region)]
+        run = None if edit is None else edit.params.get("run")
+        if run is None or not any(r.params.get("run") == run for r in self.state.results):
+            run = new_run()
+        layer.params = {**layer.params, "tool": "orientation", "run": run, "part": 0, "parts": 1}
         self.add_result(layer)
 
+    def edit_result(self, layer) -> None:
+        """Results → Edit: open the tool that made ``layer`` with the settings of its run;
+        running again replaces the run's results."""
+        tool = tool_of(layer)
+        if tool is None or self.state.volume is None:
+            return
+        if layer.params.get("run") is None:  # an older result: a run of its own
+            layer.params.update(tool=tool, run=new_run(), part=0, parts=1)
+        if tool == "orientation":
+            self.run_orientation(edit=layer)
+            return
+        window = {
+            "otsu": self.otsu,
+            "insegt": self.insegt,
+            "ud_fibres": self.ud_fibres,
+            "reconstruct": self.reconstruct,
+        }[tool]()
+        self._bring_up(window)
+        note = window.edit(layer)
+        if note:
+            QMessageBox.information(window, TOOLS[tool], note)
+
     def add_result(self, layer) -> None:
-        """Add an analysis result to the Results panel and draw it."""
-        self.state.results.append(layer)
-        self.results_panel.sync(select=len(self.state.results) - 1)
+        """Add an analysis result to the Results panel and draw it; a result of a run made
+        again replaces that run's (:func:`inspection.gui.runs.place`)."""
+        row = place(self.state.results, layer)
+        self.results_panel.sync(select=row)
         self.results_dock.show()
         self.results_dock.raise_()
         self._refresh_results()

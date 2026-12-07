@@ -207,6 +207,42 @@ class OrientationDialog(QDialog):
         q.setValue("orientation/mode", self.mode.currentText())
         q.setValue("orientation/threads", self.threads.value())
 
+    def restore(self, layer) -> str:
+        """The settings of an earlier run (Results → Edit); returns what could not be
+        restored, or ""."""
+        p, s = layer.params, self.state
+        note = ""
+        if layer.region == "Whole volume":
+            self.region.setCurrentIndex(0)
+        else:
+            bounds = tuple(layer.maps.bounds)
+            named = [i for i, r in enumerate(s.rois) if r.name == layer.region]
+            same = [i for i in named if tuple(s.rois[i].bounds(s.shape)) == bounds]
+            if not named:
+                note = f"The region {layer.region} is gone."
+            else:
+                self.region.setCurrentIndex((same or named)[0] + 1)
+                if not same:
+                    note = f"The region {layer.region} has changed since the run."
+        self.sigma.setValue(float(p["sigma"]))
+        names = set(p.get("outputs", ()))
+        for key, check in self.outputs.items():
+            check.setChecked(("tilt_x" in names) if key == "tilts" else key in names)
+        reference = p.get("reference", "mean")
+        if reference == "mean":
+            self.ref_mean.setChecked(True)
+        else:
+            self.ref_custom.setChecked(True)
+            for spin, v in zip(self.ref_vec, reference, strict=True):
+                spin.setValue(float(v))
+        self.mode.setCurrentText(p.get("mode", "nearest"))
+        self.chunk.setValue(int(p.get("chunk_size") or 0))
+        if p.get("workers"):
+            self.threads.setValue(min(int(p["workers"]), self.threads.maximum()))
+        self.setWindowTitle(f"Orientation: editing {layer.name}")
+        self.run_button.setText("Run again")
+        return note
+
     def _roi(self):
         i = self.region.currentIndex()
         return None if i == 0 else self.state.rois[i - 1]

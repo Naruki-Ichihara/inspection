@@ -50,6 +50,7 @@ from inspection.gui.region_window import (
     swatch,
 )
 from inspection.gui.results import LabelLayer, ObjectLayer, ResultLayer, describe
+from inspection.gui.runs import same_run
 from inspection.gui.state import ViewerState
 from inspection.plugin.ud_fiber_track.modify import local_vf, mismatch_angles, render, tracks_vf
 from inspection.plugin.ud_fiber_track.pipeline import Result, Settings, run
@@ -406,7 +407,7 @@ class UdFiberWindow(SliceWindow):
                 combo.addItem(none, None)
             for r in items:
                 combo.addItem(swatch(r.color), r.name, r)
-            i = next((j for j in range(combo.count()) if combo.itemData(j) is current), 0)
+            i = next((j for j in range(combo.count()) if same_run(combo.itemData(j), current)), 0)
             combo.setCurrentIndex(i if combo.count() else -1)
             combo.blockSignals(False)
             return current is not combo.currentData()
@@ -555,6 +556,61 @@ class UdFiberWindow(SliceWindow):
         self.log_info.setText("")
         self._check()
 
+    @staticmethod
+    def _find(combo: QComboBox, run, part, name) -> int:
+        """The item of a result: of its run (and part) if known, else of its name; -1."""
+        for j in range(combo.count()):
+            r = combo.itemData(j)
+            if r is not None and run is not None and r.params.get("run") == run:
+                if r.params.get("part", 0) == part:
+                    return j
+        return next((j for j in range(combo.count()) if combo.itemText(j) == name), -1)
+
+    def _restore_run(self, layer) -> str:
+        p = layer.params
+        self.refresh()
+        notes = []
+
+        def put(spin, value):  # None: the spin's "auto"
+            spin.setValue(spin.minimum() if value is None else value)
+
+        for name in ("diameter", "max_shift", "bridge_distance", "mismatch"):
+            if name in p:
+                put(getattr(self, name), None if p[name] is None else float(p[name]))
+        for name in (
+            "n_control",
+            "max_gap",
+            "min_area",
+            "min_track",
+            "bridge_gap",
+            "max_overlap",
+            "seed_every",
+            "min_length",
+        ):
+            if name in p:
+                put(getattr(self, name), None if p[name] is None else int(p[name]))
+        self.enforce.setChecked(bool(p.get("enforce", False)))
+        i = self._find(self.source, p.get("source_run"), p.get("source_part", 0), p["source"])
+        if i < 0:
+            notes.append(f"Its cross-sections, {p['source']}, are gone.")
+        else:
+            self.source.blockSignals(True)
+            self.source.setCurrentIndex(i)
+            self.source.blockSignals(False)
+            self._source_changed()
+        if p.get("fibre_class") and self.fibre_class.findText(p["fibre_class"]) >= 0:
+            self.fibre_class.setCurrentIndex(self.fibre_class.findText(p["fibre_class"]))
+        if p.get("orientation"):
+            j = self._find(self.orientation, p.get("orientation_run"), 0, p["orientation"])
+            if j < 0:
+                notes.append(f"Its orientation, {p['orientation']}, is gone.")
+            self.orientation.setCurrentIndex(max(j, 0))
+        else:
+            self.orientation.setCurrentIndex(0)
+        self._clear_result()
+        self._enable()
+        return " ".join(notes)
+
     def _settings_changed(self) -> None:
         if self.result is not None:
             self.stale = True
@@ -596,7 +652,8 @@ class UdFiberWindow(SliceWindow):
         else:
             text.append(
                 f"<b>{r.count:,} fibres</b>: {r.through:,} through all {r.shape[0]} slices, "
-                f"{r.broken:,} broken fibres (an end inside the region) deleted."
+                f"{r.broken:,} broken fibres (an end inside the region) and "
+                f"{r.side_pieces:,} pieces stuck to a side deleted."
             )
             text.append(self._coverage_text())
             m = int(r.inferred.sum())
@@ -673,9 +730,7 @@ class UdFiberWindow(SliceWindow):
         what = (
             "fibre without lines"
             if d > 0.05
-            else "more lines than fibre"
-            if d < -0.05
-            else "balanced"
+            else "more lines than fibre" if d < -0.05 else "balanced"
         )
         self.readout.setText(
             f"At ({r}, {c}): Vf segmentation {seg[r, c]:.2f} − Vf lines {lines[r, c]:.2f} "
@@ -805,7 +860,8 @@ class UdFiberWindow(SliceWindow):
             f"UD fibres along z from {layer.name}"
             + (f", guided by {guide.name}" if guide is not None else "")
             + f"; diameter {d:g} px. {r.count:,} fibres, {r.through:,} through all "
-            f"{r.shape[0]} slices, {r.broken:,} broken fibres deleted.<br>" + "<br>".join(r.log)
+            f"{r.shape[0]} slices, {r.broken:,} broken fibres and {r.side_pieces:,} side "
+            "pieces deleted.<br>" + "<br>".join(r.log)
         )
         self.resultReady.emit(
             ObjectLayer(
@@ -815,7 +871,18 @@ class UdFiberWindow(SliceWindow):
                     "axis": "z",
                     "tracked": True,
                     "source": layer.name,
+                    "source_run": layer.params.get("run"),
+                    "source_part": layer.params.get("part", 0),
+                    "source_made": layer.params.get("made"),
+                    "fibre_class": (
+                        self.fibre_class.currentText() if isinstance(layer, LabelLayer) else None
+                    ),
                     "orientation": None if guide is None else guide.name,
+                    "orientation_run": None if guide is None else guide.params.get("run"),
+                    "orientation_made": None if guide is None else guide.params.get("made"),
+                    **self._tags("ud_fibres"),
+                    "part": 0,
+                    "parts": 1,
                     **asdict(r.settings),
                     "log": list(r.log),
                 },
