@@ -11,6 +11,10 @@ classes     ``labels`` (uint8; InSegt)
 objects     ``labels`` (int32; Otsu, tracked fibres), ``line_points``, ``line_offsets``
             (centre lines, if any), ``line_inferred`` (points added to connect
             fibres, if any)
+mesh        ``mesh_points``, ``mesh_cells``, ``mesh_material``, ``mesh_fibre``,
+            ``mesh_direction``, ``mesh_periodic`` (if periodic): an FE mesh
+            (:class:`~inspection.plugin.ud_fiber_track.mesh.FeMesh`); its ``info`` and
+            element type go in ``meta``
 ========== ================================================================================
 
 A classes or objects result may also hold ``input_<name>`` arrays: what its run needs to
@@ -21,6 +25,10 @@ the marked fibre centres; :mod:`inspection.gui.runs`).
 result was made on (its arrays are in voxels of that volume, over ``bounds``) and the
 region itself (:func:`inspection.roi.to_dict`), so it can be restored with the result.
 Anyone can read the archive with ``numpy.load(path)`` and ``json.loads(str(f["meta"]))``.
+
+:func:`load_result` also reads a mesh written on its own (Generate FE mesh → Save mesh,
+:meth:`FeMesh.save <inspection.plugin.ud_fiber_track.mesh.FeMesh.save>`): a mesh result
+without a region or run, placed by the voxel origin and size in the mesh's ``info``.
 """
 
 from __future__ import annotations
@@ -30,8 +38,9 @@ from pathlib import Path
 
 import numpy as np
 
-from inspection.gui.results import LabelLayer, ObjectLayer, ResultLayer
+from inspection.gui.results import LabelLayer, MeshLayer, ObjectLayer, ResultLayer
 from inspection.orientation import OrientationMaps
+from inspection.plugin.ud_fiber_track.mesh import FeMesh
 from inspection.roi import Roi, from_dict, to_dict
 
 __all__ = ["load_result", "save_result"]
@@ -102,6 +111,25 @@ def save_result(
         meta.update(kind="classes", bounds=_bounds(layer.bounds))
         meta.update(classes=list(layer.classes), colors=list(layer.colors))
         arrays["labels"] = layer.labels
+    elif isinstance(layer, MeshLayer):
+        m = layer.mesh
+        meta.update(
+            kind="mesh",
+            bounds=_bounds(layer.bounds),
+            summary=layer.summary,
+            draw=layer.draw,
+            ele_type=m.ele_type,
+            mesh_info=_plain(m.info),
+        )
+        arrays.update(
+            mesh_points=m.points,
+            mesh_cells=m.cells,
+            mesh_material=m.material,
+            mesh_fibre=m.fibre,
+            mesh_direction=m.direction,
+        )
+        if m.periodic is not None:
+            arrays["mesh_periodic"] = m.periodic
     elif isinstance(layer, ObjectLayer):
         meta.update(
             kind="objects",
@@ -132,6 +160,8 @@ def load_result(
     differs from the shape the result was made on.
     """
     with np.load(path, allow_pickle=False) as f:
+        if "meta" not in f.files and {"points", "cells", "info"} <= set(f.files):
+            return _saved_mesh(path, volume_shape), None
         if "meta" not in f.files:
             raise ValueError(f"{path}: not an inspection result")
         meta = json.loads(str(f["meta"]))
@@ -171,6 +201,20 @@ def load_result(
                 classes=meta["classes"],
                 colors=meta["colors"],
             )
+        elif kind == "mesh":
+            mesh = FeMesh(
+                points=f["mesh_points"],
+                cells=f["mesh_cells"],
+                material=f["mesh_material"],
+                fibre=f["mesh_fibre"],
+                direction=f["mesh_direction"],
+                info=meta["mesh_info"],
+                ele_type=meta["ele_type"],
+                periodic=f["mesh_periodic"] if "mesh_periodic" in f.files else None,
+            )
+            layer = MeshLayer(
+                **common, bounds=bounds, mesh=mesh, summary=meta["summary"], draw=meta["draw"]
+            )
         elif kind == "objects":
             lines = None
             if "line_points" in f.files:
@@ -199,3 +243,35 @@ def load_result(
     layer.opacity = meta["opacity"]
     roi = None if meta.get("roi") is None else from_dict(meta["roi"])
     return layer, roi
+
+
+def _saved_mesh(path, volume_shape) -> MeshLayer:
+    """A mesh written by :meth:`FeMesh.save`, as a mesh result: its box in the volume from
+    the voxel origin and size in its ``info``; region "", no run."""
+    mesh = FeMesh.load(path)
+    info = mesh.info
+    if "origin" not in info or "spacing" not in info:
+        raise ValueError(f"{Path(path).name}: the mesh does not say where it lies (no origin)")
+    spacing = np.asarray(info["spacing"], np.float64)  # (z, y, x)
+    start = np.round(np.asarray(info["origin"], np.float64)).astype(int)
+    top = mesh.points.max(axis=0)[::-1] / spacing  # (z, y, x), voxels
+    stop = np.maximum(start + 1, np.round(top).astype(int))
+    bounds = tuple(slice(int(a), int(b)) for a, b in zip(start, stop, strict=True))
+    if volume_shape is not None and any(
+        b.stop > n for b, n in zip(bounds, volume_shape, strict=True)
+    ):
+        raise ValueError(f"{Path(path).name}: the mesh reaches beyond the volume open")
+    keys = ("diameter", "size", "sections", "gap", "resolve", "min_diameter", "optimize",
+            "periodic", "periodic_length", "periodic_band")  # fmt: skip
+    params = {k: info[k] for k in keys if k in info}
+    params.update(order=2 if mesh.ele_type == "TET10" else 1, file=Path(path).name)
+    from inspection.gui.mesh_window import describe_mesh
+
+    return MeshLayer(
+        name=f"FE mesh · {Path(path).stem}",
+        region="",
+        params=params,
+        bounds=bounds,
+        mesh=mesh,
+        summary=f"Read from {Path(path).name}.<br>" + describe_mesh(info),
+    )

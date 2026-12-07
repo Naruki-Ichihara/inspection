@@ -233,6 +233,16 @@ class Viewer3D(QWidget):
             self._line_actors.append(actor)
         self.plotter.render()
 
+    def set_meshes(self, actors: list) -> None:
+        """Draw finite-element meshes: actors from :func:`~inspection.gui.mesh_overlay.mesh_actor`
+        (replacing the previous ones)."""
+        for actor in getattr(self, "_mesh_actors", []):
+            self.plotter.renderer.RemoveActor(actor)
+        self._mesh_actors = list(actors)
+        for actor in self._mesh_actors:
+            self.plotter.renderer.AddActor(actor)
+        self.plotter.render()
+
     def close(self) -> bool:
         self.plotter.close()
         return super().close()

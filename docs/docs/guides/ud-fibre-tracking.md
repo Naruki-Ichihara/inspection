@@ -185,7 +185,14 @@ interfaces.
          again.
        - Where two smooth trajectories would still come too close between sections, a
          section is added there and the whole step is redone.
-       - There is no limit on the shift. A fibre still too close at the end is dropped.
+       - There is no limit on the shift.
+       - Fibres packed so densely that they cannot all keep that matrix between them
+         (each push only crowds the next neighbour: a jam) are thinned out: a few at a
+         time, the ones straying furthest from the common direction, never both of a
+         pair, then the step is redone. At most 5 % of the fibres are dropped so; if the
+         jam is still there, the mesh stops and asks for a smaller diameter or gap.
+         `m.info["fibres_thinned"]` counts them.
+       - A fibre still too close at the end is dropped.
      - `"shrink"` shrinks them, but only down to `min_diameter` (80 % of d). Of two lines
        that would need more, the one straying furthest from the common direction is
        dropped.
@@ -349,7 +356,12 @@ window. It needs gmsh.
   choose linear (TET4) or quadratic (TET10) elements, and whether to optimise them.
   **Enforce periodic (sides)** makes the morphology and the mesh periodic. Its Helmholtz
   length r (d) and band (2 d) are "auto" at their minimum.
-- **Generate** builds the mesh in the background and reports:
+- **Generate** builds the mesh in the background. While it runs, the line under the
+  progress bar says the step and the time elapsed: placing the fibres, moving them apart
+  (pass, sweep, round and section), keeping them clear of the sides, building each
+  fibre's surface, then gmsh's cutting, meshing and optimising, whose length is not
+  known (the bar only spins). **Stop** ends the run between two steps; it cannot
+  interrupt a gmsh step. When done it reports:
   - the nodes and elements, and the time taken
   - the lines dropped
   - the fibres shrunk
@@ -360,3 +372,19 @@ window. It needs gmsh.
 - **Save mesh** writes the FEAX `.npz` or a `.vtu` for ParaView, with the material,
   fibre and direction as cell data. A periodic mesh's `.npz` also holds the node pairs
   `periodic`.
+- **Results**: each mesh generated joins the Results panel as **FE mesh · region** and is
+  drawn over the slices of the main window, fibre elements in orange and matrix elements
+  in blue, with their edges. Its **Map** chooses how:
+  - **Cut by the slices**: the elements cut by the slice planes, in the 2D views and on
+    the slices shown in 3D
+  - **Whole elements at the slices (3D)**: the elements the slice planes reach, drawn
+    whole, not cut, so the element shapes show
+  - **Outer surface (3D)**: the outside of the whole mesh
+
+  The 2D views always show the mesh cut by their slice. **Edit** brings the mesh's
+  settings and its fibres back into this window; generating again replaces it. Tracking
+  the fibres again marks the mesh out of date. Scenes and Export → Selected result keep
+  the mesh; the TIFF slice export leaves it out.
+- A mesh written with **Save mesh** (`.npz`) can be read back with File → Import
+  results, onto a volume with the same voxel size. Its box in the volume comes from the
+  mesh's own record of its origin and voxel size; a region of that box is used, or made.

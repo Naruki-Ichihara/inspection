@@ -6,7 +6,9 @@ opacity, the statistics of every map and the parameters of the run. A segmentati
 (:class:`~inspection.gui.results.LabelLayer`) is drawn in its class colours; its
 statistics are the voxels of each class. Separate objects
 (:class:`~inspection.gui.results.ObjectLayer`) are drawn in cycling colours; their
-statistics are the number of objects and their sizes.
+statistics are the number of objects and their sizes. An FE mesh
+(:class:`~inspection.gui.results.MeshLayer`) is drawn cut by the slices, or in 3D as the
+whole elements at the slices or its outer surface; fibre and matrix elements in two colours.
 
 **Edit** (or a double click) opens the tool that made the selected result with the
 settings of its run; running it again replaces the run's results
@@ -39,8 +41,11 @@ from PySide6.QtWidgets import (
 from inspection.gui.results import (
     COLORMAPS,
     LABELS,
+    MESH_COLORS,
+    MESH_DRAW,
     OBJECT_COLORS,
     LabelLayer,
+    MeshLayer,
     ObjectLayer,
     ResultLayer,
     default_range,
@@ -225,7 +230,7 @@ class ResultsPanel(QWidget):
                 self.details.setText("")
                 self.bar.clear()
                 return
-            labels = isinstance(layer, (LabelLayer, ObjectLayer))
+            labels = isinstance(layer, (LabelLayer, ObjectLayer, MeshLayer))
             for w in (self.cmap, self.lo, self.hi, self._auto):
                 w.setEnabled(not labels)
             if isinstance(layer, LabelLayer):
@@ -233,6 +238,9 @@ class ResultsPanel(QWidget):
                 return
             if isinstance(layer, ObjectLayer):
                 self._show_objects(layer)
+                return
+            if isinstance(layer, MeshLayer):
+                self._show_mesh(layer)
                 return
             self.table.setColumnCount(len(_STATS))
             self.table.setHorizontalHeaderLabels(_STATS)
@@ -308,6 +316,25 @@ class ResultsPanel(QWidget):
         self.table.setVerticalHeaderLabels(list(layer.stats))
         self.details.setText(f"Region: {layer.region}, {layer.count:,} objects<br>{layer.summary}")
 
+    def _show_mesh(self, layer: MeshLayer) -> None:
+        for key, text in MESH_DRAW.items():
+            self.output.addItem(text, key)
+        self.output.setCurrentIndex(max(0, self.output.findData(layer.draw)))
+        self.opacity.setValue(round(layer.opacity * 100))
+        self.bar.setPixmap(_class_bar([MESH_COLORS["fibre"], MESH_COLORS["matrix"]]))
+        m = layer.mesh
+        fibre = int((m.material == 1).sum())
+        self.table.setColumnCount(1)
+        self.table.setHorizontalHeaderLabels(["elements"])
+        self.table.setRowCount(2)
+        self.table.setItem(0, 0, QTableWidgetItem(f"{fibre:,}"))
+        self.table.setItem(1, 0, QTableWidgetItem(f"{m.n_elements - fibre:,}"))
+        self.table.setVerticalHeaderLabels(["fibre (orange)", "matrix (blue)"])
+        self.details.setText(
+            f"Region: {layer.region}, {m.n_nodes:,} nodes, {m.n_elements:,} elements "
+            f"({m.ele_type})<br>{layer.summary}"
+        )
+
     @staticmethod
     def _describe(layer: ResultLayer) -> str:
         p = layer.params
@@ -333,7 +360,7 @@ class ResultsPanel(QWidget):
         layer = self._current()
         if layer is None or isinstance(layer, LabelLayer) or self.output.currentData() is None:
             return
-        if isinstance(layer, ObjectLayer):
+        if isinstance(layer, (ObjectLayer, MeshLayer)):
             layer.draw = self.output.currentData()
             self.displayChanged.emit()
             return
@@ -345,7 +372,7 @@ class ResultsPanel(QWidget):
         layer = self._current()
         if layer is None:
             return
-        if isinstance(layer, (LabelLayer, ObjectLayer)):
+        if isinstance(layer, (LabelLayer, ObjectLayer, MeshLayer)):
             layer.opacity = self.opacity.value() / 100.0
             self.displayChanged.emit()
             return
@@ -359,7 +386,7 @@ class ResultsPanel(QWidget):
 
     def _auto_range(self) -> None:
         layer = self._current()
-        if layer is None or isinstance(layer, (LabelLayer, ObjectLayer)):
+        if layer is None or isinstance(layer, (LabelLayer, ObjectLayer, MeshLayer)):
             return
         layer.ranges[layer.output] = default_range(layer.output, layer.stats[layer.output])
         self.show_selected()

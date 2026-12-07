@@ -19,9 +19,13 @@ class _Cancelled(Exception):
 
 
 class ReadWorker(QObject):
-    """Runs ``read(progress)`` once; set ``stop`` to cancel between two slices."""
+    """Runs ``read(progress)`` once; set ``stop`` to cancel between two slices.
+
+    ``progress(done, total)``, or ``progress(done, total, text)`` to say also what is being
+    done (``message``); ``total`` 0: how far is not known."""
 
     progressed = Signal(int, int)
+    message = Signal(str)
     done = Signal(object)
     failed = Signal(str)
     cancelled = Signal()
@@ -33,10 +37,12 @@ class ReadWorker(QObject):
         self.memory_hint = memory_hint
         self.stop = False
 
-    def _progress(self, done: int, total: int) -> None:
+    def _progress(self, done: int, total: int, text: str = "") -> None:
         if self.stop:
             raise _Cancelled
         self.progressed.emit(done, total)
+        if text:
+            self.message.emit(text)
 
     def run(self) -> None:
         try:

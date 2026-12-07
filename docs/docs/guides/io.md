@@ -83,7 +83,8 @@ with zipfile.ZipFile("session.inscene") as zf:
 ```
 
 `inspection.gui.scene_io.save_scene(path, state)` and `load_scene(path)` do the same in
-code. A result taken out of the archive opens with File → Import results.
+code. A result taken out of the archive opens with File → Import results. So does an
+FE mesh written with Generate FE mesh → Save mesh.
 
 ## Editing a run
 
@@ -108,7 +109,7 @@ A result made on a region or from another result that is gone opens with what is
 and a message says what is missing.
 
 A result made from another (UD fibre tracking from cross-sections and an orientation,
-a reconstruction from tracked fibres) is not made again when that one is. It is marked
+a reconstruction or an FE mesh from tracked fibres) is not made again when that one is. It is marked
 out of date instead: its name turns red with "!", and selecting it says which input has
 been made again. Whatever was made from an out-of-date result is marked too. Edit it and
 run it again to bring it up to date.

@@ -11,10 +11,11 @@ overlays, zoomed by the wheel and panned by the middle button.
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPointF, Qt, Signal, Slot
+from PySide6.QtCore import QLineF, QPointF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -220,6 +221,11 @@ class SliceWindow(QMainWindow):
         self.busy = QLabel()
         self.busy.setStyleSheet("color: gray")
         self.busy.setWordWrap(True)
+        self._step = ""  # what the computation says it is doing
+        self._started = 0.0
+        self._clock = QTimer(self)  # the elapsed time under the progress bar
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._show_busy)
         self.controls = QWidget()
         self.editing = None  # a result of the run being edited, or None
         self.edit_info = QLabel()
@@ -343,7 +349,9 @@ class SliceWindow(QMainWindow):
         """Run ``compute(progress)`` off the GUI thread, then ``done(result)``."""
         if self._thread is not None:
             return
+        self._step, self._started = "", time.monotonic()
         self.busy.setText(f"{what}...")
+        self._clock.start()
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.stop_button.setVisible(stoppable)
@@ -355,12 +363,14 @@ class SliceWindow(QMainWindow):
         worker.failed.connect(self._on_failed)
         worker.cancelled.connect(self._on_cancelled)
         worker.progressed.connect(self._on_progress)
+        worker.message.connect(self._on_message)
         self._enable()
         thread.start()
 
     def _finish(self, text: str = "") -> None:
         self._thread.wait()
         self._thread = self._worker = None
+        self._clock.stop()
         self.busy.setText(text)
         self.progress.setVisible(False)
         self.stop_button.setVisible(False)
@@ -384,6 +394,22 @@ class SliceWindow(QMainWindow):
     def _on_progress(self, done: int, total: int) -> None:
         self.progress.setRange(0, total)
         self.progress.setValue(done)
+
+    @Slot(str)
+    def _on_message(self, text: str) -> None:
+        self._step = text
+        self._show_busy()
+
+    def _show_busy(self) -> None:
+        """What is being done, and for how long."""
+        if self._thread is None:
+            return
+        seconds = int(time.monotonic() - self._started)
+        clock = f"{seconds // 60}:{seconds % 60:02d}"
+        what = self._slots[1]
+        self.busy.setText(
+            f"{what}: {self._step} ({clock})" if self._step else f"{what}... ({clock})"
+        )
 
     def _stop(self) -> None:
         if self._worker is not None:

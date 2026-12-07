@@ -317,6 +317,21 @@ class SliceView(QWidget):
             self._roi_actors.append(actor)
         self.plotter.render()
 
+    def mesh_lift(self) -> float:
+        """How far in front of the slice (towards the camera) to draw a mesh cut, along the
+        slice's VTK coordinate."""
+        return -2e-3 * _CAMERA[self.axis][0][_VTK[self.axis]] * self._depth_scale()
+
+    def set_meshes(self, actors: list) -> None:
+        """Draw finite-element mesh cuts: actors from
+        :func:`~inspection.gui.mesh_overlay.mesh_actor` (replacing the previous ones)."""
+        for actor in getattr(self, "_mesh_actors", []):
+            self.plotter.renderer.RemoveActor(actor)
+        self._mesh_actors = list(actors)
+        for actor in self._mesh_actors:
+            self.plotter.renderer.AddActor(actor)
+        self.plotter.render()
+
     def _depth_scale(self) -> float:
         return max(self.state.extent()) if self.state.volume is not None else 1.0
 

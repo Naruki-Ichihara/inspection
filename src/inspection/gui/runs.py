@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import uuid
 
-from inspection.gui.results import ObjectLayer, ResultLayer
+from inspection.gui.results import MeshLayer, ObjectLayer, ResultLayer
 
 __all__ = ["TOOLS", "carry_display", "new_run", "outdated", "place", "same_run", "tool_of"]
 
@@ -27,6 +27,7 @@ TOOLS = {
     "insegt": "InSegt",
     "ud_fibres": "UD fibre tracking",
     "reconstruct": "Reconstruction",
+    "mesh": "FE mesh",
 }
 """The tools that make results, and their names."""
 
@@ -38,6 +39,8 @@ def tool_of(layer) -> str | None:
         return p["tool"]
     if isinstance(layer, ResultLayer):
         return "orientation"
+    if isinstance(layer, MeshLayer):
+        return "mesh"
     if "annotated" in p:
         return "insegt"
     if p.get("reconstructed"):
@@ -74,6 +77,8 @@ def carry_display(old, new) -> None:
                 new.ranges[name] = old.ranges[name]
         if old.output in new.maps.maps:
             new.output = old.output
+    elif isinstance(old, MeshLayer) and isinstance(new, MeshLayer):
+        new.draw = old.draw
     elif isinstance(old, ObjectLayer) and isinstance(new, ObjectLayer):
         if old.draw == "voxels" or new.lines is not None:
             new.draw = old.draw

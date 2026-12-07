@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,6 +29,7 @@ from inspection.gui.data_window import DataWindow
 from inspection.gui.export import ExportDialog
 from inspection.gui.import_dialog import ImportDialog, ImportSettings, available_memory
 from inspection.gui.insegt_window import InSegtWindow
+from inspection.gui.mesh_overlay import mesh_actor, overlay
 from inspection.gui.mesh_window import MeshWindow
 from inspection.gui.orientation_dialog import OrientationDialog
 from inspection.gui.otsu_window import OtsuWindow
@@ -38,7 +39,7 @@ from inspection.gui.panels.roi import RoiPanel, roi_color
 from inspection.gui.reconstruct_window import ReconstructWindow
 from inspection.gui.region_window import same_shape
 from inspection.gui.result_io import load_result, save_result
-from inspection.gui.results import MapImage, ObjectLayer, line_polydata
+from inspection.gui.results import MapImage, MeshLayer, ObjectLayer, line_polydata
 from inspection.gui.roi_overlay import lines_2d, lines_3d
 from inspection.gui.runs import TOOLS, new_run, place, tool_of
 from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
@@ -118,6 +119,11 @@ class MainWindow(QMainWindow):
             # through the panel, so its slider, the state and every view follow
             view.sliceRequested.connect(lambda axis, i: self.panel.sliders[axis].setValue(i))
         self.panel.visibilityChanged.connect(self.view3d.update_visibility)
+        self.panel.visibilityChanged.connect(self._draw_meshes)
+        self._mesh_timer = QTimer(self)  # meshes follow a moving slice, not every step
+        self._mesh_timer.setSingleShot(True)
+        self._mesh_timer.setInterval(40)
+        self._mesh_timer.timeout.connect(self._draw_meshes)
         self.panel.autoWindowRequested.connect(self._auto_window)
         dock = QDockWidget("Display", self)
         dock.setObjectName("display")
@@ -177,7 +183,10 @@ class MainWindow(QMainWindow):
         import_scene.triggered.connect(lambda: self.import_scene())
         file_menu.addAction(import_scene)
         import_results = QAction("Import &results...", self)
-        import_results.setStatusTip("Results saved with Export → Selected result (.npz)")
+        import_results.setStatusTip(
+            "Results saved with Export → Selected result, or FE meshes saved with Save mesh "
+            "(.npz)"
+        )
         import_results.triggered.connect(lambda: self.import_results())
         file_menu.addAction(import_results)
         import_regions = QAction("Import re&gions...", self)
@@ -331,6 +340,36 @@ class MainWindow(QMainWindow):
         for view in self.views2d:
             view.update_slices()
         self._refresh_rois(only_2d=True)
+        if any(isinstance(r, MeshLayer) and r.shown for r in self.state.results):
+            self._mesh_timer.start()
+
+    def _draw_meshes(self) -> None:
+        """Draw the shown FE meshes: cut by the slice in the 2D views; in 3D cut by the
+        slices shown, their whole elements there, or the outer surface."""
+        s = self.state
+        shown = [r for r in s.results if isinstance(r, MeshLayer) and r.shown]
+        if s.volume is None:
+            shown = []
+        in_3d, in_2d = [], {view.axis: [] for view in self.views2d}
+        for r in shown:
+            o = overlay(r)
+            if r.draw == "surface":
+                in_3d.append(mesh_actor(o.surface(), r.opacity, flat=False))
+            for axis in range(3):
+                xyz = 2 - axis  # array axis (z, y, x) -> coordinate (x, y, z)
+                value = (s.slices[axis] + 0.5) * s.spacing[axis]
+                if r.draw != "surface" and s.visible[axis]:
+                    whole = r.draw == "whole"
+                    data = o.whole(xyz, value) if whole else o.cut(xyz, value)
+                    in_3d.append(mesh_actor(data, r.opacity, flat=not whole))
+            for view in self.views2d:
+                xyz = 2 - view.axis
+                value = (s.slices[view.axis] + 0.5) * s.spacing[view.axis]
+                data = o.cut(xyz, value, lift=view.mesh_lift())
+                in_2d[view.axis].append(mesh_actor(data, r.opacity, flat=True))
+        self.view3d.set_meshes(in_3d)
+        for view in self.views2d:
+            view.set_meshes(in_2d[view.axis])
 
     # --- regions of interest ----------------------------------------------------------
 
@@ -375,6 +414,7 @@ class MainWindow(QMainWindow):
             "insegt": self.insegt,
             "ud_fibres": self.ud_fibres,
             "reconstruct": self.reconstruct,
+            "mesh": self.mesh,
         }[tool]()
         self._bring_up(window)
         note = window.edit(layer)
@@ -398,6 +438,8 @@ class MainWindow(QMainWindow):
             for r in s.results:
                 if not r.shown:
                     continue
+                if isinstance(r, MeshLayer):
+                    continue  # drawn by _draw_meshes
                 if isinstance(r, ObjectLayer) and r.draw == "lines" and r.lines is not None:
                     lines.append((line_polydata(r, s.spacing), r.opacity))
                 else:
@@ -407,6 +449,7 @@ class MainWindow(QMainWindow):
         self.view3d.set_lines(lines)
         for view in self.views2d:
             view.set_overlays(images)
+        self._draw_meshes()
         if self.data_window is not None:
             self.data_window.refresh_results()
         if self.composites_window is not None:
@@ -488,6 +531,7 @@ class MainWindow(QMainWindow):
         """The FE mesh window, created and connected on first use (not shown)."""
         if self.mesh_window is None:
             self.mesh_window = MeshWindow(self.state, self)
+            self.mesh_window.resultReady.connect(self.add_result)
             self.volumeChanged.connect(self.mesh_window.reset)
             frame = self.frameGeometry()
             self._place(self.mesh_window, frame.left() + 120, frame.top() + 120)
@@ -594,11 +638,44 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError, KeyError) as exc:
                 failed.append(f"{Path(path).name}: {exc}")
                 continue
-            if roi is not None:
+            if isinstance(layer, MeshLayer) and roi is None:  # a mesh saved with Save mesh
+                problem = self._mesh_fits(layer)
+                if problem:
+                    failed.append(f"{Path(path).name}: {problem}")
+                    continue
+                roi = next(
+                    (r for r in self.state.rois if r.bounds(self.state.shape) == layer.bounds),
+                    None,
+                )
+                if roi is None:
+                    z, y, x = ((b.start, b.stop) for b in layer.bounds)
+                    roi = Box("Mesh", z=z, y=y, x=x)
+                layer.region = self._adopt_region(roi)
+                names = [r.name for r in self.state.rois]
+                layer.color = self.state.roi_colors[names.index(layer.region)]
+            elif roi is not None:
                 layer.region = self._adopt_region(roi)
             self.add_result(layer)
         if failed:
             QMessageBox.warning(self, "Import", "\n".join(failed))
+
+    def _mesh_fits(self, layer: MeshLayer) -> str:
+        """Why a mesh saved on its own cannot go on the volume open, or ""."""
+        spacing = layer.mesh.info.get("spacing")
+        if spacing is None:
+            return "the mesh does not say its voxel size"
+        if not np.allclose(spacing, self.state.spacing, rtol=1e-6):
+            sz, sy, sx = spacing
+            vz, vy, vx = self.state.spacing
+            return (
+                f"the mesh was made with voxels of {sx:g} × {sy:g} × {sz:g}; the volume "
+                f"open has {vx:g} × {vy:g} × {vz:g} (x × y × z)"
+            )
+        if any(
+            b.start < 0 or b.stop > n for b, n in zip(layer.bounds, self.state.shape, strict=True)
+        ):
+            return "the mesh reaches beyond the volume open"
+        return ""
 
     def _adopt_region(self, roi: Roi) -> str:
         """The name of the region equal in shape to ``roi``, adding ``roi`` if none is."""

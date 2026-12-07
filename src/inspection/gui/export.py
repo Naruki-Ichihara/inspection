@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from inspection.gui.region_window import objects_overlay
-from inspection.gui.results import LabelLayer, ObjectLayer, ResultLayer
+from inspection.gui.results import LabelLayer, MeshLayer, ObjectLayer, ResultLayer
 from inspection.gui.state import AXES, ViewerState
 from inspection.roi import in_plane_axes
 
@@ -86,9 +86,13 @@ def _layer_values(layer) -> tuple[np.ndarray, tuple[slice, slice, slice]]:
 
 
 def draws_overlays(state: ViewerState) -> bool:
-    """Whether a result is drawn over the slices (shown, and not as 3D centre lines)."""
+    """Whether a result is drawn over the slices (shown, and not as 3D centre lines or an
+    FE mesh, which exports leave out)."""
     return any(
-        r.shown and not (isinstance(r, ObjectLayer) and r.draw == "lines") for r in state.results
+        r.shown
+        and not isinstance(r, MeshLayer)
+        and not (isinstance(r, ObjectLayer) and r.draw == "lines")
+        for r in state.results
     )
 
 
@@ -135,7 +139,7 @@ def render_slice(
     if not overlays:
         return (rgb * 255.0 + 0.5).astype(np.uint8)
     for layer in state.results:
-        if not layer.shown:
+        if not layer.shown or isinstance(layer, MeshLayer):
             continue
         values, b = _layer_values(layer)
         if not b[axis].start <= index < b[axis].stop:

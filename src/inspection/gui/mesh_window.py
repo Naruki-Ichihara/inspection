@@ -9,6 +9,10 @@ or quadratic (TET10), and can be saved for FEAX (``.npz``: ``points``, ``cells``
 ``ele_type``, and per element ``material``, ``fibre``, ``direction``) or as a VTK
 unstructured grid (``.vtu``, e.g. for ParaView). The preview shows the mesh cut by the
 slice shown, fibre elements in colour. Needs gmsh (``pip install gmsh``).
+
+Each mesh made joins the Results panel (``resultReady``, a
+:class:`~inspection.gui.results.MeshLayer`) and is drawn over the slices; Results → Edit
+brings its settings back here, and generating again replaces it.
 """
 
 from __future__ import annotations
@@ -34,10 +38,56 @@ from PySide6.QtWidgets import (
 )
 
 from inspection.gui.region_window import SliceCanvas, SliceWindow, swatch
+from inspection.gui.results import MeshLayer
+from inspection.gui.runs import same_run
 from inspection.gui.state import ViewerState
 from inspection.plugin.ud_fiber_track.mesh import FeMesh, fibre_mesh
 
-__all__ = ["MeshWindow"]
+__all__ = ["MeshWindow", "describe_mesh"]
+
+
+def describe_mesh(i: dict) -> str:
+    """What a mesh's ``info`` says, as HTML."""
+    dropped = ""
+    if i.get("fibres_dropped"):
+        why = (
+            "still too close after shifting"
+            if i.get("resolve") == "shift"
+            else f"they would have to shrink below "
+            f"{100 * i['min_diameter'] / i['diameter']:.0f} % of the diameter"
+        )
+        dropped = f"; {i['fibres_dropped']:,} left out ({why})"
+    if i.get("fibres_thinned"):
+        dropped += (
+            f"; {i['fibres_thinned']:,} of them thinned out of a jam (packed too "
+            "densely to keep the matrix gap between all)"
+        )
+    if i.get("resolve") == "shift" and "fibres_shifted" in i:
+        dropped += (
+            f"; {i['fibres_shifted']:,} shifted apart (mean {i['shift_mean']:.2f} px, "
+            f"at most {i['shift_max']:.2f} px)"
+        )
+    seconds = sum(i.get("seconds", {}).values())
+    return (
+        f"<b>{i['nodes']:,} nodes, {i['elements']:,} tetrahedra</b> "
+        f"({i['ele_type']}) in {seconds:.0f} s. {i['fibres']:,} fibres{dropped}. "
+        f"Fibre volume fraction {i['volume_fraction']:.3f}"
+        + (
+            f"; {i['fibres_shrunk']:,} fibres shrunk to keep the gap (smallest "
+            f"diameter {i['smallest_diameter']:.2f} px)"
+            if i.get("fibres_shrunk")
+            else ""
+        )
+        + f". Element quality (gamma, 1: regular): "
+        f"worst {i['quality_min']:.3f}, 1 % below {i['quality_p1']:.3f}; "
+        f"{i['quality_below_0.1']:,} below 0.1."
+        + (
+            f" Periodic: {i['periodic_fibres_blended']:,} fibres near the sides "
+            f"blended, {i['periodic_pairs']:,} node pairs on opposite sides."
+            if i.get("periodic")
+            else ""
+        )
+    )
 
 
 def usable(r) -> bool:
@@ -223,12 +273,12 @@ class MeshWindow(SliceWindow):
         for r in self.state.results:
             if usable(r):
                 self.source.addItem(swatch(r.color), r.name, r)
-                if r is current:
+                if same_run(r, current) and index < 0:
                     index = self.source.count() - 1
         self.source.setCurrentIndex(index if index >= 0 else (0 if self.source.count() else -1))
         self.source.blockSignals(False)
-        if index < 0:
-            self._source_changed()
+        if index < 0 or self.source.currentData() is not current:
+            self._source_changed()  # gone, or its run made again
 
     def reset(self) -> None:
         """The volume changed: forget the fibres."""
@@ -265,6 +315,54 @@ class MeshWindow(SliceWindow):
         self._reset_slider()
         self._show_slice(fit=True)
         self._enable()
+
+    def _restore_run(self, layer) -> str:
+        p = layer.params
+        self.refresh()
+        notes = []
+        j = next(
+            (
+                k
+                for k in range(self.source.count())
+                if p.get("source_run") is not None
+                and self.source.itemData(k).params.get("run") == p["source_run"]
+            ),
+            self.source.findText(p.get("source", "")),
+        )
+        if j < 0:
+            notes.append(
+                f"Its fibres, {p['source']}, are gone." if p.get("source") else
+                "It was read from a file: choose the fibres to mesh."
+            )  # fmt: skip
+        else:
+            self.source.blockSignals(True)
+            self.source.setCurrentIndex(j)
+            self.source.blockSignals(False)
+            self._source_changed()
+
+        def put(spin, value):  # None: the spin's "auto"
+            spin.blockSignals(True)
+            spin.setValue(spin.minimum() if value is None else float(value))
+            spin.blockSignals(False)
+
+        if p.get("diameter") is not None:
+            put(self.diameter, p["diameter"])
+        for name in ("size", "sections", "gap", "periodic_length", "periodic_band"):
+            if name in p:
+                put(getattr(self, name), p[name])
+        if p.get("resolve") is not None:
+            self.resolve.setCurrentIndex(max(0, self.resolve.findData(p["resolve"])))
+        if p.get("min_diameter_percent") is not None:
+            self.min_diameter.setValue(int(p["min_diameter_percent"]))
+        self.order.setCurrentIndex(max(0, self.order.findData(int(p.get("order", 1)))))
+        self.optimize.setChecked(bool(p.get("optimize", True)))
+        self.periodic.setChecked(bool(p.get("periodic", False)))
+        if j >= 0:  # the mesh made, shown until generated again
+            self.mesh = layer.mesh
+            self.mesh_info.setText(describe_mesh(layer.mesh.info))
+            self._draw()
+        self._enable()
+        return " ".join(notes)
 
     def _settings_changed(self) -> None:
         if self.mesh is not None:
@@ -307,48 +405,48 @@ class MeshWindow(SliceWindow):
                 resolve=self.resolve.currentData(),
             )  # fmt: skip
 
+        source = self.layer
+        settings = {
+            "diameter": d,
+            "size": size,
+            "sections": sections,
+            "gap": gap,
+            "resolve": self.resolve.currentData(),
+            "min_diameter_percent": self.min_diameter.value(),
+            "order": order,
+            "optimize": optimize,
+            "periodic": periodic,
+            "periodic_length": p_length,
+            "periodic_band": p_band,
+        }
+
         def done(mesh: FeMesh) -> None:
             self.mesh = mesh
-            i = mesh.info
-            dropped = ""
-            if i["fibres_dropped"]:
-                why = (
-                    "still too close after shifting"
-                    if i["resolve"] == "shift"
-                    else f"they would have to shrink below "
-                    f"{100 * i['min_diameter'] / i['diameter']:.0f} % of the diameter"
-                )
-                dropped = f"; {i['fibres_dropped']:,} left out ({why})"
-            if i["resolve"] == "shift":
-                dropped += (
-                    f"; {i['fibres_shifted']:,} shifted apart (mean {i['shift_mean']:.2f} px, "
-                    f"at most {i['shift_max']:.2f} px)"
-                )
-            seconds = sum(i["seconds"].values())
-            self.mesh_info.setText(
-                f"<b>{i['nodes']:,} nodes, {i['elements']:,} tetrahedra</b> "
-                f"({i['ele_type']}) in {seconds:.0f} s. {i['fibres']:,} fibres{dropped}. "
-                f"Fibre volume fraction {i['volume_fraction']:.3f}"
-                + (
-                    f"; {i['fibres_shrunk']:,} fibres shrunk to keep the gap (smallest "
-                    f"diameter {i['smallest_diameter']:.2f} px)"
-                    if i["fibres_shrunk"]
-                    else ""
-                )
-                + f". Element quality (gamma, 1: regular): "
-                f"worst {i['quality_min']:.3f}, 1 % below {i['quality_p1']:.3f}; "
-                f"{i['quality_below_0.1']:,} below 0.1."
-                + (
-                    f" Periodic: {i['periodic_fibres_blended']:,} fibres near the sides "
-                    f"blended, {i['periodic_pairs']:,} node pairs on opposite sides."
-                    if i.get("periodic")
-                    else ""
-                )
-            )
+            self.mesh_info.setText(describe_mesh(mesh.info))
             self._enable()
             self._draw()
+            self.resultReady.emit(
+                MeshLayer(
+                    name=f"FE mesh · {source.region}",
+                    region=source.region,
+                    params={
+                        "source": source.name,
+                        "source_run": source.params.get("run"),
+                        "source_part": source.params.get("part", 0),
+                        "source_made": source.params.get("made"),
+                        **self._tags("mesh"),
+                        "part": 0,
+                        "parts": 1,
+                        **settings,
+                    },
+                    bounds=source.bounds,
+                    mesh=mesh,
+                    summary=f"From {source.name}.<br>" + describe_mesh(mesh.info),
+                    color=source.color,
+                )
+            )
 
-        self._run(compute, done, "Meshing")
+        self._run(compute, done, "Meshing", stoppable=True)  # between steps, not in gmsh's
 
     # --- save ---------------------------------------------------------------------------
 

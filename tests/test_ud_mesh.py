@@ -270,3 +270,65 @@ def test_settling_never_jumps_a_fibre_on_the_seam():
     c = np.stack([np.column_stack([np.full(11, 20.0), 0.3 * np.sin(k)])])
     out, _ = _settle_at_sides(c, np.array([4.0]), 40.0, 40.0, 0.8, periodic=True)
     assert np.abs(out - c).max() < 1e-9  # it crosses the seam clearly: nothing to move
+
+
+def test_progress_says_each_step_and_can_stop_it():
+    c, o = lines(extra=[(10.0, 10.0, 0.0, 0.0)])  # one fibre too close: moved apart
+    seen = []
+    fibre_mesh(c, o, (N, H, W), 8.0, size=4.0, optimize=False, periodic=True,
+               progress=lambda done, total, text: seen.append((done, total, text)))  # fmt: skip
+    texts = [t for *_, t in seen]
+    first = {t.split(":")[0].split(" at ")[0] for t in texts}
+    for step in ("Placing the fibres", "Making the trajectories periodic across the sides",
+                 "Moving fibres apart", "Keeping the fibres clear of the sides",
+                 "Building the fibres' surfaces", "Matching the opposite sides",
+                 "Meshing in 3D (gmsh)", "Done"):  # fmt: skip
+        assert step in first, step
+    built = [(d, t) for d, t, text in seen if text.startswith("Building")]
+    assert built[0] == (0, 10) and built[-1] == (9, 10)  # fibre by fibre
+
+    class Stop(Exception):
+        pass
+
+    def stop(done, total, text):
+        if text.startswith("Building"):
+            raise Stop
+
+    with pytest.raises(Stop):  # not taken for a gmsh error
+        fibre_mesh(c, o, (N, H, W), 8.0, size=4.0, optimize=False, progress=stop)
+
+
+def random_lines(n_fibres, vf_wanted, seed, side=60.0):
+    """Straight fibres at random places, of the diameter giving ``vf_wanted`` with the
+    clearance (0.8 px at size 2): too dense to all be pushed apart (a jam)."""
+    pts = np.random.default_rng(seed).uniform(0, side, (n_fibres, 2))
+    d = np.sqrt(vf_wanted * side * side * 4 / np.pi / n_fibres) - 0.8
+    k = np.arange(N) + 0.5
+    c = np.vstack([np.column_stack([k, np.full(N, y), np.full(N, x)]) for y, x in pts])
+    return c, np.arange(0, len(c) + 1, N), d
+
+
+def test_a_jam_is_thinned_out():
+    from inspection.plugin.ud_fiber_track import mesh as M
+
+    c, o, d = random_lines(40, 0.75, 1)
+    c0 = M._lines_at(c, o, np.linspace(0, N, 4))
+    assert len(M._shift_apart(c0, d, 0.8, (60.0, 60.0))[1])  # jammed as it is
+    m = fibre_mesh(c, o, (N, 60, 60), d, size=2.0, optimize=False, periodic=True)
+    assert 1 <= m.info["fibres_thinned"] <= 2  # at most 5 % of 40
+    assert m.info["fibres"] == 40 - m.info["fibres_dropped"]
+
+
+def test_thinning_takes_the_strays_never_both_of_a_pair():
+    from inspection.plugin.ud_fiber_track.mesh import _thinning
+
+    pairs = np.array([[0, 1], [1, 2], [3, 4]])
+    stray = np.array([0.1, 0.9, 0.5, 0.2, 0.3])
+    assert _thinning(pairs, stray, 3).tolist() == [1, 4]  # 2 and 0 pair with 1, 3 with 4
+    assert _thinning(pairs, stray, 1).tolist() == [1]
+
+
+def test_a_hopeless_jam_stops_the_mesh():
+    c, o, d = random_lines(40, 0.8, 0)
+    with pytest.raises(ValueError, match="packed too densely"):
+        fibre_mesh(c, o, (N, 60, 60), d, size=2.0, optimize=False, periodic=True)

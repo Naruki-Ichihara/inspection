@@ -7,7 +7,10 @@ Two kinds of result, one run of an analysis on one region each:
 * :class:`LabelLayer`: a segmentation into named classes (InSegt), drawn in the class
   colours;
 * :class:`ObjectLayer`: separate objects (Otsu and watershed), one label each, drawn in
-  cycling colours.
+  cycling colours;
+* :class:`MeshLayer`: a finite-element mesh of fibres and matrix, drawn cut by the slices
+  (or, in 3D, as the whole elements the slices reach, or its outer surface);
+  :mod:`inspection.gui.mesh_overlay` makes what is drawn.
 
 The Results panel lists them like layers; every visible layer is drawn over the grey
 slices, inside its region, in the 2D and 3D views.
@@ -34,6 +37,9 @@ __all__ = [
     "DEFAULT_DISPLAY",
     "LABELS",
     "LabelLayer",
+    "MESH_COLORS",
+    "MESH_DRAW",
+    "MeshLayer",
     "OBJECT_COLORS",
     "ObjectLayer",
     "MapImage",
@@ -267,6 +273,48 @@ class ObjectLayer:
             lut.SetTableValue(k, *c, 1.0)
         lut.Build()
         return lut
+
+
+MESH_COLORS = {"matrix": "#56B4E9", "fibre": "#E69F00"}
+"""Fill colours of the mesh elements, by material."""
+
+MESH_DRAW = {
+    "cut": "Cut by the slices",
+    "whole": "Whole elements at the slices (3D)",
+    "surface": "Outer surface (3D)",
+}
+"""How a mesh is drawn; the 2D views always show it cut by their slice."""
+
+
+@dataclass
+class MeshLayer:
+    """A finite-element mesh (:class:`~inspection.plugin.ud_fiber_track.mesh.FeMesh`) of
+    one region, its nodes in physical units of the volume."""
+
+    name: str
+    region: str
+    params: dict
+    bounds: tuple[slice, slice, slice]
+    """The box the mesh fills within the volume, ``(z, y, x)`` slices of voxels."""
+    mesh: object
+    """The :class:`~inspection.plugin.ud_fiber_track.mesh.FeMesh`."""
+    summary: str = ""
+    """How the mesh was made, for the Results panel (HTML)."""
+    draw: str = "cut"
+    """A key of :data:`MESH_DRAW`."""
+    shown: bool = True
+    opacity: float = 0.5
+    color: str = "#555555"
+    stats: dict[str, dict[str, float]] = field(default_factory=dict)
+    inputs: dict[str, np.ndarray] | None = None
+
+    def __post_init__(self):
+        self.overlay = None  # MeshOverlay, made when first drawn
+
+    @property
+    def nbytes(self) -> int:
+        m = self.mesh
+        return sum(a.nbytes for a in (m.points, m.cells, m.material, m.fibre, m.direction))
 
 
 def line_polydata(layer: ObjectLayer, spacing: tuple[float, float, float]):
