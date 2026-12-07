@@ -4,6 +4,7 @@
 const sidebars = {
   guides: [
     'intro',
+    'installation',
     'coordinates',
     {
       type: 'category',
@@ -21,7 +22,12 @@ const sidebars = {
       type: 'category',
       label: 'UD fibre tracking (plugin)',
       collapsed: false,
-      items: ['guides/ud-fibre-tracking'],
+      items: [
+        'guides/ud-fibre-tracking',
+        'guides/ud-reconstruction',
+        'guides/ud-fe-mesh',
+        'guides/ud-synthetic',
+      ],
     },
     {
       type: 'category',

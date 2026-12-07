@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -24,19 +25,16 @@ from PySide6.QtWidgets import (
 
 import inspection
 from inspection.gui.axes_dialog import AxesDialog
-from inspection.gui.composites_window import CompositesWindow
 from inspection.gui.data_window import DataWindow
 from inspection.gui.export import ExportDialog
 from inspection.gui.import_dialog import ImportDialog, ImportSettings, available_memory
-from inspection.gui.insegt_window import InSegtWindow
 from inspection.gui.mesh_overlay import mesh_actor, overlay
-from inspection.gui.mesh_window import MeshWindow
 from inspection.gui.orientation_dialog import OrientationDialog
 from inspection.gui.otsu_window import OtsuWindow
 from inspection.gui.panels.display import DisplayPanel
 from inspection.gui.panels.results import ResultsPanel
 from inspection.gui.panels.roi import RoiPanel, roi_color
-from inspection.gui.reconstruct_window import ReconstructWindow
+from inspection.gui.plugins import available, tool_available
 from inspection.gui.region_window import same_shape
 from inspection.gui.result_io import load_result, save_result
 from inspection.gui.results import MapImage, MeshLayer, ObjectLayer, line_polydata
@@ -46,11 +44,17 @@ from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
 from inspection.gui.scene_io import load_scene, save_scene
 from inspection.gui.settings import AppSettings, SettingsDialog
 from inspection.gui.state import ViewerState, auto_window
-from inspection.gui.ud_fiber_window import UdFiberWindow
 from inspection.gui.view2d import SliceView
 from inspection.gui.view3d import Viewer3D
 from inspection.gui.worker import ReadWorker, start_read
 from inspection.roi import Box, Cylinder, Prism, Roi, in_plane_axes, load_rois, save_rois
+
+if TYPE_CHECKING:  # plugin windows: imported when first opened, if installed
+    from inspection.gui.composites_window import CompositesWindow
+    from inspection.gui.insegt_window import InSegtWindow
+    from inspection.gui.mesh_window import MeshWindow
+    from inspection.gui.reconstruct_window import ReconstructWindow
+    from inspection.gui.ud_fiber_window import UdFiberWindow
 
 __all__ = ["MainWindow", "icon"]
 
@@ -244,22 +248,29 @@ class MainWindow(QMainWindow):
         orientation.setStatusTip("Fibre orientation from the structure tensor, in a region")
         orientation.triggered.connect(lambda: self.run_orientation())  # not `checked`
         analysis_menu.addAction(orientation)
-        composites = QAction("&Composites...", self)
-        composites.setShortcut("Ctrl+Shift+C")
-        composites.setStatusTip("Materials, elastic properties and compressive strength")
-        composites.triggered.connect(self.show_composites)
-        analysis_menu.addAction(composites)
+        if available("composites"):
+            composites = QAction("&Composites...", self)
+            composites.setShortcut("Ctrl+Shift+C")
+            composites.setStatusTip("Materials, elastic properties and compressive strength")
+            composites.triggered.connect(self.show_composites)
+            analysis_menu.addAction(composites)
         segmentation = self.segmentation_menu = analysis_menu.addMenu("&Segmentation")
         otsu = QAction("&Otsu...", self)
         otsu.setShortcut("Ctrl+Shift+B")
         otsu.setStatusTip("Otsu threshold of a region, touching objects split by watershed")
         otsu.triggered.connect(self.show_otsu)
         segmentation.addAction(otsu)
-        insegt = QAction("&InSegt...", self)
-        insegt.setShortcut("Ctrl+Shift+S")
-        insegt.setStatusTip("Interactive segmentation of a region from a few annotated slices")
-        insegt.triggered.connect(self.show_insegt)
-        segmentation.addAction(insegt)
+        if available("insegt"):
+            insegt = QAction("&InSegt...", self)
+            insegt.setShortcut("Ctrl+Shift+S")
+            insegt.setStatusTip("Interactive segmentation of a region from a few annotated slices")
+            insegt.triggered.connect(self.show_insegt)
+            segmentation.addAction(insegt)
+        if available("ud_fibres"):
+            self._build_ud_menu(analysis_menu)
+        self._build_other_menus()
+
+    def _build_ud_menu(self, analysis_menu) -> None:
         ud_menu = self.ud_menu = analysis_menu.addMenu("&UD fibre tracking")
         ud = QAction("&Track...", self)
         ud.setShortcut("Ctrl+Shift+F")
@@ -273,14 +284,16 @@ class MainWindow(QMainWindow):
         rebuild.setStatusTip("A clean 3D image of the fibres from their centre lines and diameter")
         rebuild.triggered.connect(self.show_reconstruct)
         ud_menu.addAction(rebuild)
-        fe_mesh = QAction("Generate FE &mesh...", self)
-        fe_mesh.setShortcut("Ctrl+Shift+E")
-        fe_mesh.setStatusTip(
-            "A tetrahedral mesh of fibres and matrix (shared nodes), for FEAX or ParaView"
-        )
-        fe_mesh.triggered.connect(self.show_mesh)
-        ud_menu.addAction(fe_mesh)
+        if available("mesh"):
+            fe_mesh = QAction("Generate FE &mesh...", self)
+            fe_mesh.setShortcut("Ctrl+Shift+E")
+            fe_mesh.setStatusTip(
+                "A tetrahedral mesh of fibres and matrix (shared nodes), for FEAX or ParaView"
+            )
+            fe_mesh.triggered.connect(self.show_mesh)
+            ud_menu.addAction(fe_mesh)
 
+    def _build_other_menus(self) -> None:
         data_menu = self.menuBar().addMenu("&Data")
         histograms = QAction("&Histograms...", self)
         histograms.setShortcut("Ctrl+H")
@@ -402,7 +415,7 @@ class MainWindow(QMainWindow):
         """Results → Edit: open the tool that made ``layer`` with the settings of its run;
         running again replaces the run's results."""
         tool = tool_of(layer)
-        if tool is None or self.state.volume is None:
+        if not tool_available(tool) or self.state.volume is None:
             return
         if layer.params.get("run") is None:  # an older result: a run of its own
             layer.params.update(tool=tool, run=new_run(), part=0, parts=1)
@@ -464,6 +477,8 @@ class MainWindow(QMainWindow):
     def composites(self) -> CompositesWindow:
         """The composites window, created on first use (not shown)."""
         if self.composites_window is None:
+            from inspection.gui.composites_window import CompositesWindow
+
             self.composites_window = CompositesWindow(self.state, self)
             frame = self.frameGeometry()
             self._place(self.composites_window, frame.left() + 40, frame.top() + 40)
@@ -493,6 +508,8 @@ class MainWindow(QMainWindow):
 
     def insegt(self) -> InSegtWindow:
         """The InSegt window (not shown)."""
+        from inspection.gui.insegt_window import InSegtWindow
+
         return self._region_window("insegt_window", InSegtWindow)
 
     def otsu(self) -> OtsuWindow:
@@ -508,6 +525,8 @@ class MainWindow(QMainWindow):
     def ud_fibres(self) -> UdFiberWindow:
         """The UD fibre tracking window, created and connected on first use (not shown)."""
         if self.ud_fiber_window is None:
+            from inspection.gui.ud_fiber_window import UdFiberWindow
+
             self.ud_fiber_window = UdFiberWindow(self.state, self)
             self.ud_fiber_window.resultReady.connect(self.add_result)
             self.volumeChanged.connect(self.ud_fiber_window.reset)
@@ -519,6 +538,8 @@ class MainWindow(QMainWindow):
     def reconstruct(self) -> ReconstructWindow:
         """The reconstruction window, created and connected on first use (not shown)."""
         if self.reconstruct_window is None:
+            from inspection.gui.reconstruct_window import ReconstructWindow
+
             self.reconstruct_window = ReconstructWindow(self.state, self)
             self.reconstruct_window.resultReady.connect(self.add_result)
             self.volumeChanged.connect(self.reconstruct_window.reset)
@@ -530,6 +551,8 @@ class MainWindow(QMainWindow):
     def mesh(self) -> MeshWindow:
         """The FE mesh window, created and connected on first use (not shown)."""
         if self.mesh_window is None:
+            from inspection.gui.mesh_window import MeshWindow
+
             self.mesh_window = MeshWindow(self.state, self)
             self.mesh_window.resultReady.connect(self.add_result)
             self.volumeChanged.connect(self.mesh_window.reset)
@@ -809,6 +832,9 @@ class MainWindow(QMainWindow):
             f"Opened {Path(path).name}: {len(scene.rois)} regions, {len(scene.results)} results",
             8000,
         )
+        if scene.skipped:
+            left_out = "\n".join(scene.skipped)
+            QMessageBox.warning(self, "Import", f"Left out:\n{left_out}")
 
     def show_rois(self) -> None:
         """Analysis → Regions of interest: bring the ROI panel to the front."""

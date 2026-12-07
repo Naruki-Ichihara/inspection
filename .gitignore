@@ -228,3 +228,7 @@ __marimo__/
 
 # Local research work, not part of the package
 /project/
+
+# Windows build (packaging/build.py): keep the spec, not the outputs
+!/packaging/*.spec
+/packaging/output/

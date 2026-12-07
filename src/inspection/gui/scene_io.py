@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 
 import inspection
+from inspection.gui.plugins import PluginMissing
 from inspection.gui.result_io import load_result, save_result
 from inspection.gui.state import ViewerState
 from inspection.roi import Roi, from_dict, to_dict
@@ -54,6 +55,8 @@ class Scene:
     roi_colors: list[str] = field(default_factory=list)
     results: list = field(default_factory=list)
     meta: dict = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    """Why results were left out (they need a plugin not installed)."""
 
 
 def save_scene(
@@ -133,13 +136,17 @@ def load_scene(path: str | Path, progress: Callable[[int, int], None] | None = N
         if progress is not None:
             progress(1, total)
         shape = tuple(volume.shape)
-        results = []
+        results, skipped = [], []
         with tempfile.TemporaryDirectory() as td:
             for k, entry in enumerate(meta["results"]):
                 target = Path(td) / f"{k:03d}.npz"
                 target.write_bytes(zf.read(entry["file"]))
-                layer, _ = load_result(target, shape)
-                results.append(layer)
+                try:
+                    layer, _ = load_result(target, shape)
+                except PluginMissing as exc:
+                    skipped.append(str(exc))
+                else:
+                    results.append(layer)
                 if progress is not None:
                     progress(2 + k, total)
     rois = [from_dict(r) for r in meta["rois"]]
@@ -153,5 +160,6 @@ def load_scene(path: str | Path, progress: Callable[[int, int], None] | None = N
         roi_visible=list(meta.get("roi_visible", [True] * len(rois))),
         roi_colors=list(meta.get("roi_colors", [])),
         results=results,
+        skipped=skipped,
         meta=meta,
     )

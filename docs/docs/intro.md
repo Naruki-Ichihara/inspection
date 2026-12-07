@@ -14,13 +14,8 @@ bending from material data.
 
 ## Installation
 
-```bash
-pip install -e .            # the package
-pip install -e ".[dev]"     # plus test and lint tools
-```
-
-Python 3.11 or later. Runtime dependencies: numba, numpy, pillow, pydicom, pyyaml, scipy,
-tifffile.
+On Windows, the viewer comes as an installer, with each plugin as an optional component;
+from Python, `pip install -e ".[gui]"`. See [Installation](installation).
 
 ## Layout
 

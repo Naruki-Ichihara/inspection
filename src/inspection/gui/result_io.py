@@ -38,9 +38,9 @@ from pathlib import Path
 
 import numpy as np
 
+from inspection.gui.plugins import PluginMissing, available
 from inspection.gui.results import LabelLayer, MeshLayer, ObjectLayer, ResultLayer
 from inspection.orientation import OrientationMaps
-from inspection.plugin.ud_fiber_track.mesh import FeMesh
 from inspection.roi import Roi, from_dict, to_dict
 
 __all__ = ["load_result", "save_result"]
@@ -161,6 +161,8 @@ def load_result(
     """
     with np.load(path, allow_pickle=False) as f:
         if "meta" not in f.files and {"points", "cells", "info"} <= set(f.files):
+            if not available("ud_fibres"):
+                raise PluginMissing("ud_fibres", f"{Path(path).name}, an FE mesh,")
             return _saved_mesh(path, volume_shape), None
         if "meta" not in f.files:
             raise ValueError(f"{path}: not an inspection result")
@@ -202,6 +204,10 @@ def load_result(
                 colors=meta["colors"],
             )
         elif kind == "mesh":
+            if not available("ud_fibres"):
+                raise PluginMissing("ud_fibres", f"{meta['name']}, an FE mesh,")
+            from inspection.plugin.ud_fiber_track.mesh import FeMesh
+
             mesh = FeMesh(
                 points=f["mesh_points"],
                 cells=f["mesh_cells"],
@@ -248,6 +254,8 @@ def load_result(
 def _saved_mesh(path, volume_shape) -> MeshLayer:
     """A mesh written by :meth:`FeMesh.save`, as a mesh result: its box in the volume from
     the voxel origin and size in its ``info``; region "", no run."""
+    from inspection.plugin.ud_fiber_track.mesh import FeMesh
+
     mesh = FeMesh.load(path)
     info = mesh.info
     if "origin" not in info or "spacing" not in info:

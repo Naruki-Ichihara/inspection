@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from inspection.gui.plugins import tool_available
 from inspection.gui.results import (
     COLORMAPS,
     LABELS,
@@ -218,7 +219,7 @@ class ResultsPanel(QWidget):
         has = layer is not None
         for w in (self.display_box, self.stats_box, self.delete_button, self.export_button):
             w.setEnabled(has)
-        self.edit_button.setEnabled(has and tool_of(layer) is not None)
+        self.edit_button.setEnabled(has and tool_available(tool_of(layer)))
         self._show_outdated()
         widgets = (self.output, self.cmap, self.lo, self.hi, self.opacity)
         for w in widgets:
@@ -394,7 +395,7 @@ class ResultsPanel(QWidget):
 
     def _edit(self) -> None:
         layer = self._current()
-        if layer is not None and tool_of(layer) is not None:
+        if layer is not None and tool_available(tool_of(layer)):
             self.editRequested.emit(layer)
 
     def delete_selected(self) -> None:

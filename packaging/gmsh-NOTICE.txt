@@ -1,0 +1,11 @@
+gmsh (gmsh.py and the gmsh library next to it)
+
+This component of the inspection installer includes Gmsh, a three-dimensional finite
+element mesh generator by Christophe Geuzaine and Jean-Francois Remacle, used by
+"Generate FE mesh". Gmsh is free software distributed under the terms of the GNU General
+Public License, version 2 or later, with the exceptions stated in its license.
+
+License:  https://gmsh.info/LICENSE.txt
+Source:   https://gmsh.info/  (and https://gitlab.onelab.info/gmsh/gmsh)
+
+The rest of inspection is distributed under the MIT License (LICENSE).
