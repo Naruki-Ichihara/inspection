@@ -69,6 +69,16 @@ a = Analysis(
         "jupyter_server_proxy",
         "ipywidgets",
         "notebook",
+        # development tools: pyvista loads its mypy plugin whenever mypy is installed,
+        # and a frozen mypy (compiled with mypyc) misses its helper modules
+        "mypy",
+        "mypyc",
+        "librt",
+        # FEAX and JAX, for the FE examples: hundreds of megabytes the viewer never uses
+        "feax",
+        "jax",
+        "jaxlib",
+        "pyamg",
     ],
     noarchive=False,
 )
