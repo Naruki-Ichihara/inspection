@@ -909,11 +909,12 @@ def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
             # cuts the two sides independently and approximates each intersection curve
             # on its own, so the outlines differ by a fraction of a micrometre: the
             # extents still agree to rounding, but the area of a thin strip between two
-            # fibres can be a few parts in a hundred off and its centre move along the
-            # strip by a part in a hundred of its length; hence allowances that grow with
-            # the face's length
+            # fibres, or of a fibre leaving the side part way up, can be a few parts in a
+            # hundred off and its centre move along the strip by a part in a hundred of
+            # its length; hence allowances that grow with the face's length. The
+            # extents, matched on all six bounds, are what tell faces apart
             length = (bx[3:] - bx[:3]).max()
-            allowed = 1e-2 * area + 5e-4 * scale * length
+            allowed = 5e-2 * area + 5e-4 * scale * length
             best, best_d, best_dist = None, np.inf, np.inf
             for m, c, a, mb in masters:
                 if m in taken:
