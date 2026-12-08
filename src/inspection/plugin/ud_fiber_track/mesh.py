@@ -706,24 +706,40 @@ def fibre_mesh(
         for f in range(len(c)):
             report(f, len(c), f"Building the fibres' surfaces: {f + 1} of {len(c)}")
             rs = np.full(len(zs), radii[f])
-            for dyy, dxx in shifts:
-                cyy, cxx = c[f, :, 0] + dyy, c[f, :, 1] + dxx
-                # a copy is built if it comes within a diameter of the region in some
-                # section: between sections the lofted surface may bulge into the region,
-                # and the opposite side must then hold the same cut (else the sides do not
-                # match); a copy that stays outside is removed with the other outside pieces
-                reach = rs + d
-                near = (cxx + reach > 0) & (cxx - reach < w) & (cyy + reach > 0) & (cyy - reach < h)
-                if not near.any():
-                    continue
-                wires = []
-                for j, zz in enumerate(zs):
-                    circle = occ.addCircle(
-                        (cxx[j] + ox) * sx, (cyy[j] + oy) * sy, (zz + oz) * sz, rs[j] * sx
-                    )
-                    wires.append(occ.addCurveLoop([circle]))
-                solids.append(occ.addThruSections(wires, makeSolid=True, makeRuled=False)[0][1])
+            # a copy is built if it comes within a diameter of the region in some
+            # section: between sections the lofted surface may bulge into the region, and
+            # the opposite side must then hold the same cut (else the sides do not match);
+            # a copy that stays outside is removed with the other outside pieces
+            reach = rs + d
+            near = [
+                (dyy, dxx) for dyy, dxx in shifts
+                if ((c[f, :, 1] + dxx + reach > 0) & (c[f, :, 1] + dxx - reach < w)
+                    & (c[f, :, 0] + dyy + reach > 0) & (c[f, :, 0] + dyy - reach < h)).any()
+            ]  # fmt: skip
+            if not near:
+                continue
+            # the fibre is lofted once; its periodic copies are exact translates of it.
+            # Lofting each copy on its own fits slightly different surfaces (the B-spline
+            # approximation depends on where the sections are), and a fibre grazing a
+            # side then cuts the two sides in visibly different faces, which cannot be
+            # paired
+            wires = []
+            for j, zz in enumerate(zs):
+                circle = occ.addCircle(
+                    (c[f, j, 1] + ox) * sx, (c[f, j, 0] + oy) * sy, (zz + oz) * sz, rs[j] * sx
+                )
+                wires.append(occ.addCurveLoop([circle]))
+            base = occ.addThruSections(wires, makeSolid=True, makeRuled=False)[0][1]
+            for dyy, dxx in near:
+                if (dyy, dxx) == (0.0, 0.0):
+                    solids.append(base)
+                else:
+                    copy = occ.copy([(3, base)])
+                    occ.translate(copy, dxx * sx, dyy * sy, 0.0)
+                    solids.append(copy[0][1])
                 solid_fibre.append(f)
+            if (0.0, 0.0) not in near:
+                occ.remove([(3, base)], recursive=True)
         timing["geometry"] = time.perf_counter() - t0
         report(0, 0, f"Cutting the box by {len(solids)} fibre solids (gmsh)")
         _, pieces = occ.fragment([(3, box)], [(3, s) for s in solids])
@@ -889,19 +905,26 @@ def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
         taken: set[int] = set()
         for tag, com, area, bx in side[lo]:
             # the translate of the face on the far side: the same extent and nearly the
-            # same area (OpenCASCADE cuts the two sides independently: a few parts in
-            # ten thousand apart), the nearest centre first
-            best, best_d = None, np.inf
+            # same area and centre, the closest in extent and centre first. OpenCASCADE
+            # cuts the two sides independently and approximates each intersection curve
+            # on its own, so the outlines differ by a fraction of a micrometre: the
+            # extents still agree to rounding, but the area of a thin strip between two
+            # fibres can be a few parts in a hundred off and its centre move along the
+            # strip by a part in a hundred of its length; hence allowances that grow with
+            # the face's length
+            length = (bx[3:] - bx[:3]).max()
+            allowed = 1e-2 * area + 5e-4 * scale * length
+            best, best_d, best_dist = None, np.inf, np.inf
             for m, c, a, mb in masters:
                 if m in taken:
                     continue
                 ext = np.abs(np.r_[mb[:3] - move - bx[:3], mb[3:] - move - bx[3:]]).max()
-                if ext > 1e-2 * scale or abs(a - area) > 1e-2 * area + 1e-6 * scale**2:
+                if ext > 1e-2 * scale or abs(a - area) > allowed:
                     continue
                 dist = np.linalg.norm(c - move - com)
-                if dist < best_d:
-                    best, best_d = m, dist
-            if best is None or best_d > 1e-2 * scale:
+                if ext + dist < best_d:
+                    best, best_d, best_dist = m, ext + dist, dist
+            if best is None or best_dist > 1e-2 * (scale + length):
                 bb = [round(v, 2) for v in bx]
                 raise RuntimeError(
                     f"no periodic partner for surface {tag} on side {lo} (centre "
