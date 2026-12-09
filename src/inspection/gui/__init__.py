@@ -46,13 +46,22 @@ def _application():
 
 
 def main() -> int:
-    """Start the viewer with an empty window (the ``inspection-gui`` command)."""
+    """Start the viewer with an empty window, maximised (the ``inspection-gui``
+    command), a card with the logo, version and copyright shown while it loads."""
+    app, _ = _application()
+    from inspection.gui.settings import AppSettings
+    from inspection.gui.splash import show_splash
+    from inspection.gui.theme import apply_theme
+
+    apply_theme(AppSettings.load().theme)
+
+    splash = show_splash()  # before the heavy imports below
     from inspection.gui.main_window import MainWindow, icon
 
-    app, _ = _application()
     app.setWindowIcon(icon())
     window = MainWindow()
-    window.show()
+    window.showMaximized()  # the whole screen, title bar and taskbar kept
+    splash.finish(window)
     return app.exec()
 
 

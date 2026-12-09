@@ -68,6 +68,20 @@ def describe_mesh(i: dict) -> str:
             f"at most {i['shift_max']:.2f} px)"
         )
     seconds = sum(i.get("seconds", {}).values())
+    sizes = ""
+    if "fibre_size" in i:
+        sizes = (
+            f" Elements {i.get('surface_size', i['size']):.2f} px at the fibres' surfaces "
+            f"({i['curvature']} around), growing to {i['size']:.2f} px in the matrix and "
+            f"{i['fibre_size']:.2f} px in the fibres' cores"
+            + (
+                f" (scaled to aim at {i['target_elements']:,}: {i['mesh_passes']} "
+                f"meshing{'s' if i['mesh_passes'] > 1 else ''})"
+                if i.get("target_elements")
+                else ""
+            )
+            + "."
+        )
     return (
         f"<b>{i['nodes']:,} nodes, {i['elements']:,} tetrahedra</b> "
         f"({i['ele_type']}) in {seconds:.0f} s. {i['fibres']:,} fibres{dropped}. "
@@ -80,7 +94,7 @@ def describe_mesh(i: dict) -> str:
         )
         + f". Element quality (gamma, 1: regular): "
         f"worst {i['quality_min']:.3f}, 1 % below {i['quality_p1']:.3f}; "
-        f"{i['quality_below_0.1']:,} below 0.1."
+        f"{i['quality_below_0.1']:,} below 0.1." + sizes
         + (
             f" Periodic: {i['periodic_fibres_blended']:,} fibres near the sides "
             f"blended, {i['periodic_pairs']:,} node pairs on opposite sides."
@@ -147,8 +161,30 @@ class MeshWindow(SliceWindow):
         self.diameter.setValue(10.0)
         self.diameter.setKeyboardTracking(False)
         self.diameter.setToolTip("Fibre diameter [pixels]")
-        self.size = _auto(0.0, 100.0, "d / 4", "Element size [pixels] (smaller where the "
-                          "surfaces curve)")  # fmt: skip
+        self.size = _auto(0.0, 100.0, "d / 4", "Element size in the matrix away from "
+                          "the fibres [pixels]")  # fmt: skip
+        self.fibre_size = _auto(0.0, 100.0, "2 × matrix", "Element size in the fibres' "
+                                "cores [pixels]")  # fmt: skip
+        self.curvature = QSpinBox()
+        self.curvature.setRange(6, 64)
+        self.curvature.setValue(16)
+        self.curvature.setKeyboardTracking(False)
+        self.curvature.setToolTip(
+            "Elements around a fibre's circumference: the size at the fibres' surfaces. "
+            "The sizes grow from there with the distance from the nearest surface, up to "
+            "the matrix and fibre sizes; a thin gap of matrix keeps two elements across"
+        )
+        self.target = QSpinBox()
+        self.target.setRange(0, 50_000_000)
+        self.target.setSingleStep(100_000)
+        self.target.setValue(0)  # off: the sizes as given
+        self.target.setGroupSeparatorShown(True)
+        self.target.setSpecialValueText("off (the sizes as given)")
+        self.target.setKeyboardTracking(False)
+        self.target.setToolTip(
+            "Aim at about this many elements: the sizes above are scaled together (their "
+            "ratios kept) and the mesh made again, up to four times, until within 10 %"
+        )
         self.sections = _auto(0.0, 1000.0, "d", "Distance between the circles each fibre is "
                               "lofted through [slices]")  # fmt: skip
         self.gap = _auto(0.0, 100.0, "0.05 d", "Least matrix width kept between fibres "
@@ -198,7 +234,8 @@ class MeshWindow(SliceWindow):
         pf = QFormLayout(self.periodic)
         pf.addRow("Helmholtz r [px]", self.periodic_length)
         pf.addRow("Band [px]", self.periodic_band)
-        for w in (self.diameter, self.size, self.sections, self.gap):
+        for w in (self.diameter, self.size, self.fibre_size, self.curvature, self.target,
+                  self.sections, self.gap):
             w.valueChanged.connect(self._settings_changed)
         self.order.currentIndexChanged.connect(self._settings_changed)
         self.optimize.toggled.connect(self._settings_changed)
@@ -212,7 +249,10 @@ class MeshWindow(SliceWindow):
         f = QFormLayout(inputs)
         f.addRow("Result", self.source)
         f.addRow("Diameter [px]", self.diameter)
-        f.addRow("Element size [px]", self.size)
+        f.addRow("Matrix element size [px]", self.size)
+        f.addRow("Fibre element size [px]", self.fibre_size)
+        f.addRow("Around a fibre [elements]", self.curvature)
+        f.addRow("Aim at [elements]", self.target)
         f.addRow("Sections every [slices]", self.sections)
         f.addRow("Least gap [px]", self.gap)
         f.addRow("Too close", self.resolve)
@@ -347,9 +387,12 @@ class MeshWindow(SliceWindow):
 
         if p.get("diameter") is not None:
             put(self.diameter, p["diameter"])
-        for name in ("size", "sections", "gap", "periodic_length", "periodic_band"):
+        for name in ("size", "fibre_size", "sections", "gap", "periodic_length",
+                     "periodic_band"):
             if name in p:
                 put(getattr(self, name), p[name])
+        self.curvature.setValue(int(p.get("curvature", 16)))
+        self.target.setValue(int(p.get("target_elements") or 0))  # older meshes: off
         if p.get("resolve") is not None:
             self.resolve.setCurrentIndex(max(0, self.resolve.findData(p["resolve"])))
         if p.get("min_diameter_percent") is not None:
@@ -382,7 +425,10 @@ class MeshWindow(SliceWindow):
             return
         lines, shape = self.lines, self.stack.shape
         d = self.diameter.value()
-        size, sections, gap = (self._value(w) for w in (self.size, self.sections, self.gap))
+        size, fibre_size, sections, gap = (
+            self._value(w) for w in (self.size, self.fibre_size, self.sections, self.gap)
+        )
+        curvature, target = self.curvature.value(), self.target.value() or None
         order, optimize = self.order.currentData(), self.optimize.isChecked()
         periodic = self.periodic.isChecked()
         min_d = d * self.min_diameter.value() / 100.0
@@ -402,13 +448,17 @@ class MeshWindow(SliceWindow):
                 *lines, shape, d, size, sections, gap, min_d, order=order, optimize=optimize,
                 spacing=spacing, origin=origin, progress=progress, periodic=periodic,
                 periodic_length=p_length, periodic_band=p_band,
-                resolve=self.resolve.currentData(),
+                resolve=self.resolve.currentData(), fibre_size=fibre_size,
+                curvature=curvature, target_elements=target,
             )  # fmt: skip
 
         source = self.layer
         settings = {
             "diameter": d,
             "size": size,
+            "fibre_size": fibre_size,
+            "curvature": curvature,
+            "target_elements": target,
             "sections": sections,
             "gap": gap,
             "resolve": self.resolve.currentData(),

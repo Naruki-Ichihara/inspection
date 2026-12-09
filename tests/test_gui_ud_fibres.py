@@ -203,6 +203,7 @@ def test_generate_fe_mesh(setup, qtbot, tmp_path):
     assert mw.source.count() == 1 and mw.diameter.value() == 9.0
     assert mw.generate_button.isEnabled() and not mw.save_button.isEnabled()
     assert mw.order.currentData() == 1 and mw.optimize.isChecked()
+    assert mw.target.value() == 0 and mw.curvature.value() == 16  # off: sizes as given
     mw.size.setValue(3.0)
     mw.optimize.setChecked(False)
     mw.generate()
@@ -212,6 +213,8 @@ def test_generate_fe_mesh(setup, qtbot, tmp_path):
     assert m.points[:, 2].min() == pytest.approx(0.0, abs=1e-9)  # spacing 1
     assert m.points[:, 2].max() == pytest.approx(float(N))
     assert "tetrahedra" in mw.mesh_info.text() and mw.save_button.isEnabled()
+    assert m.info["size"] == 3.0 and m.info["fibre_size"] == 6.0  # twice the matrix's
+    assert m.info["surface_size"] < 3.0  # finer at the fibres' surfaces
     assert not mw.fibre_item.path().isEmpty() and not mw.matrix_item.path().isEmpty()
     mw.order.setCurrentIndex(1)
     assert "Generate again" in mw.mesh_info.text()
@@ -232,6 +235,8 @@ def test_fe_mesh_joins_the_results_and_is_edited(setup, qtbot, monkeypatch):
     fibres = w.state.results[1]
     mw = w.mesh()
     mw.size.setValue(3.0)
+    mw.fibre_size.setValue(4.5)
+    mw.target.setValue(0)
     mw.optimize.setChecked(False)
     with qtbot.waitSignal(mw.resultReady, timeout=60000):
         mw.generate()
@@ -240,6 +245,7 @@ def test_fe_mesh_joins_the_results_and_is_edited(setup, qtbot, monkeypatch):
     assert isinstance(mesh, MeshLayer) and mesh.mesh is mw.mesh
     assert mesh.params["tool"] == "mesh" and mesh.params["source_run"] == fibres.params["run"]
     assert mesh.params["size"] == 3.0 and mesh.params["optimize"] is False
+    assert mesh.params["fibre_size"] == 4.5 and mesh.params["target_elements"] is None
     assert mesh.bounds == fibres.bounds and mesh.region == "box"
     # drawn: cut in the three 2D views and on the slices in 3D
     assert all(len(v._mesh_actors) == 1 for v in w.views2d)
@@ -248,22 +254,29 @@ def test_fe_mesh_joins_the_results_and_is_edited(setup, qtbot, monkeypatch):
     mesh.draw = "surface"
     w._draw_meshes()
     assert len(w.view3d._mesh_actors) == 1
+    mesh.draw = "cutaway"
+    w._draw_meshes()
+    assert len(w.view3d._mesh_actors) == 1
+    assert w.view3d._mesh_actors[0].GetMapper().GetInput().GetNumberOfCells() > 0
     mesh.shown = False
     w._draw_meshes()
     assert w.view3d._mesh_actors == [] and all(v._mesh_actors == [] for v in w.views2d)
 
     # Edit: the settings and the mesh come back; generating again replaces it in place
     mw.size.setValue(0.0)
+    mw.fibre_size.setValue(0.0)
+    mw.target.setValue(2_000_000)
     mw.optimize.setChecked(True)
     w.edit_result(mesh)
     assert mw.editing is mesh and mw.size.value() == 3.0 and not mw.optimize.isChecked()
+    assert mw.fibre_size.value() == 4.5 and mw.target.value() == 0
     assert mw.mesh is mesh.mesh and mw.save_button.isEnabled()
     with qtbot.waitSignal(mw.resultReady, timeout=60000):
         mw.generate()
     qtbot.waitUntil(lambda: mw._thread is None)
     results = w.state.results
     assert len(results) == 3 and results[2] is not mesh
-    assert results[2].params["run"] == mesh.params["run"] and results[2].draw == "surface"
+    assert results[2].params["run"] == mesh.params["run"] and results[2].draw == "cutaway"
 
     # the fibres made again: the mesh is out of date
     w.edit_result(fibres)

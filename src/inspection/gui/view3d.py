@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyvista as pv
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 from pyvistaqt import QtInteractor
@@ -37,6 +38,8 @@ __all__ = ["Viewer3D"]
 _BACKGROUND = "#1f1f1f"
 _OUTLINE = "#9a9a9a"
 _VIEW_UP = (0.0, -1.0, 0.0)  # y down the screen
+_AXIS_LABEL_SIZE = 18  # pixels, of the x, y, z of the axes in the corner
+_Z_AXIS = "#5AA0FF"
 _VIEW_DIR = np.array([1.0, -0.8, -1.4])  # from the focal point towards the camera
 _VIEW_DIR /= np.linalg.norm(_VIEW_DIR)
 
@@ -62,6 +65,9 @@ def _vtk_image(state: ViewerState) -> tuple[vtkImageData, np.ndarray]:
 class Viewer3D(QWidget):
     """Orthogonal slices of a :class:`ViewerState` in an interactive 3D scene."""
 
+    cameraMoved = Signal()
+    """The user has turned, moved or zoomed the view (at the end of it)."""
+
     def __init__(self, state: ViewerState, parent: QWidget | None = None, off_screen=None):
         super().__init__(parent)
         self.state = state
@@ -73,10 +79,26 @@ class Viewer3D(QWidget):
             axes.GetYAxisCaptionActor2D(),
             axes.GetZAxisCaptionActor2D(),
         ):
-            use_font(caption.GetCaptionTextProperty())
+            # a fixed size, upright and plain: scaled to the small corner view, italic
+            # with a shadow, the letters are hard to read on the dark background
+            caption.GetTextActor().SetTextScaleModeToNone()
+            text = caption.GetCaptionTextProperty()
+            use_font(text)
+            text.SetFontSize(_AXIS_LABEL_SIZE)
+            text.SetBold(True)
+            text.SetItalic(False)
+            text.SetShadow(False)
+            text.SetColor(1.0, 1.0, 1.0)
+        # the z arrow's dark blue barely shows on the dark background
+        for prop in (axes.GetZAxisShaftProperty(), axes.GetZAxisTipProperty()):
+            prop.SetColor(QColor(_Z_AXIS).getRgbF()[:3])
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.plotter.interactor)
+        if self.plotter.iren is not None:  # none off screen
+            self.plotter.iren.add_observer(
+                "EndInteractionEvent", lambda *_: self.cameraMoved.emit()
+            )
 
         self.property = vtkImageProperty()
         self.property.SetInterpolationTypeToNearest()
@@ -137,6 +159,10 @@ class Viewer3D(QWidget):
         if self._image is not None:
             self._image.GetPointData().Initialize()
         self._image = self._flat = None
+
+    def camera_position(self) -> np.ndarray:
+        """Where the camera is, in world coordinates ``(x, y, z)``."""
+        return np.array(self.plotter.camera.position, float)
 
     def reset_camera(self) -> None:
         """Oblique view of the whole volume, ``y`` down the screen."""

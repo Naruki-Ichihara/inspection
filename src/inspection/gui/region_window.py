@@ -234,7 +234,7 @@ class SliceWindow(QMainWindow):
         new.setToolTip("Stop editing: running adds a new result instead of replacing")
         new.clicked.connect(self.stop_editing)
         self.edit_bar = QWidget()
-        self.edit_bar.setStyleSheet("background: #fff4d6")
+        self.edit_bar.setStyleSheet("background: rgba(230, 159, 0, 0.18)")  # light or dark
         eb = QHBoxLayout(self.edit_bar)
         eb.addWidget(self.edit_info, 1)
         eb.addWidget(new)

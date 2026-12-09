@@ -46,15 +46,30 @@ interfaces.
      somewhere. So for each fibre near a side it is decided once whether it crosses that
      side; it is then moved where needed to cross it, or to stay clear of it, by a tenth
      of a diameter all along. Its radius is kept.
-3. **Mesh**: tetrahedra of size `size` (d/4), smaller where the surfaces curve. They are
-   then improved by gmsh's Netgen optimiser (`optimize`), and made quadratic with
-   `order=2` (TET10, node order of VTK and meshio).
+3. **Mesh**: tetrahedra, sized by material:
+   - `size` (d/4) in the matrix and on the fibres' surfaces;
+   - `fibre_size` (2 `size`) inside the fibres, growing from `size` at a fibre's surface
+     to this at its core, so the fibres take fewer elements;
+   - at least `curvature` (12) elements around a fibre's circumference, finer than
+     `size` where that needs it.
+
+   With `target_elements`, the three are scaled together, their ratios kept, to give
+   about that many elements. A first guess comes from the volumes of matrix and fibres
+   (before the fibres are moved apart, as the least matrix kept between them follows
+   `size`). The box is then meshed, its elements counted and the sizes corrected, up to
+   four times, until within 10 %. Only the meshing is repeated, not the geometry.
+   `m.info` gives the sizes used (`size`, `fibre_size`, `curvature`), the factor
+   (`size_scale`) and the meshings (`mesh_passes`).
+
+   The elements are then improved by gmsh's Netgen optimiser (`optimize`), and made
+   quadratic with `order=2` (TET10, node order of VTK and meshio).
 
 ```python
 from inspection.plugin.ud_fiber_track.mesh import FeMesh, fibre_mesh
 
 m = fibre_mesh(r.centres, r.offsets, r.shape, diameter=10.2, order=1,
-               spacing=(sz, sy, sx), origin=(z0, y0, x0))   # physical units
+               spacing=(sz, sy, sx), origin=(z0, y0, x0),   # physical units
+               target_elements=1_000_000)                   # sizes scaled to aim at it
 m.points, m.cells           # (N, 3) x, y, z; (M, 4) or (M, 10) node indices
 m.material, m.fibre         # per element: 0 matrix / 1 fibre; the fibre's line, -1
 m.direction                 # per element: unit fibre direction (0 in the matrix)
@@ -122,8 +137,12 @@ gmsh's own optimiser only.
 Analysis → **UD fibre tracking** → **Generate FE mesh** (Ctrl+Shift+E) opens its own
 window. It needs gmsh.
 
-- **Inputs**: a tracked fibres result and the diameter (from the result). Element size,
-  section spacing and least gap are each "auto" (derived from d) at their minimum. **Too
+- **Inputs**: a tracked fibres result and the diameter (from the result). The matrix
+  element size, fibre element size, section spacing and least gap are each "auto"
+  (derived from d) at their minimum. **Around a fibre** is the least number of elements
+  around a fibre's circumference (12). **Aim at** (1,000,000 elements by default) scales
+  the sizes together to about that many elements; at its minimum ("off") the sizes are
+  used as given. **Too
   close** chooses how fibres closer than the diameter plus the gap are separated: shift
   apart (the default; the diameter is kept) or shrink. **Min diameter** (in % of d,
   default 80 %) applies when shrinking: fibres that would have to shrink further are
@@ -142,6 +161,7 @@ window. It needs gmsh.
   - the fibres shrunk
   - the fibre volume fraction
   - the element quality
+  - the element sizes used, and the meshings it took to aim at the number of elements
 - **Preview**: the mesh is cut by the slice shown and drawn over it, fibre elements in
   orange and matrix edges in blue.
 - **Save mesh** writes the FEAX `.npz` or a `.vtu` for ParaView, with the material,
@@ -155,6 +175,11 @@ window. It needs gmsh.
   - **Whole elements at the slices (3D)**: the elements the slice planes reach, drawn
     whole, not cut, so the element shapes show
   - **Outer surface (3D)**: the outside of the whole mesh
+  - **Cut away towards the viewer (3D)**: the mesh as a solid block with the corner
+    towards the camera cut out at the slices shown, so the slices show in that corner
+    and the mesh around it. The elements at the planes are drawn whole, in their own
+    shapes. Turning the view past a slice moves the corner when the turn ends; a hidden
+    slice does not cut
 
   The 2D views always show the mesh cut by their slice. **Edit** brings the mesh's
   settings and its fibres back into this window; generating again replaces it. Tracking

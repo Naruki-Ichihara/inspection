@@ -132,6 +132,63 @@ def test_bad_settings():
         fibre_mesh(c, o, (N, H, W), 8.0, order=3)
     with pytest.raises(ValueError):
         fibre_mesh(c, o, (N, H, W), 8.0, spacing=(1.0, 1.0, 2.0))
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 8.0, fibre_size=0.0)
+    with pytest.raises(ValueError):
+        fibre_mesh(c, o, (N, H, W), 8.0, target_elements=10)
+
+
+def test_sizes_are_graded_from_the_fibre_surfaces():
+    c, o = lines()
+    m = fibre_mesh(c, o, (N, H, W), 8.0, size=3.0, fibre_size=4.0, curvature=24,
+                   optimize=False)  # fmt: skip
+    i = m.info
+    assert i["surface_size"] == pytest.approx(np.pi * 8 / 24)
+    assert i["size"] == 3.0 and i["fibre_size"] == 4.0 and i["curvature"] == 24
+    assert i["mesh_passes"] == 1 and i["target_elements"] is None
+    check_conforming(m, ((0, W), (0, H), (0, N)))
+    # distance of each element's centre from the nearest fibre surface
+    t = m.points[m.cells[:, :4]]
+    centre = t.mean(axis=1)
+    k = centre[:, 2] - 0.5
+    axes = np.stack([np.column_stack([6 + 12 * a + 0.02 * k, 6 + 12 * b - 0.01 * k])
+                     for a in range(3) for b in range(3)])  # (fibre, element, row/col)
+    to_axis = np.hypot(centre[None, :, 1] - axes[..., 0],
+                       centre[None, :, 0] - axes[..., 1]).min(axis=0)  # fmt: skip
+    away = np.abs(to_axis - 4.0)
+    edge = np.linalg.norm(t[:, [1, 2, 3, 2, 3, 3]] - t[:, [0, 0, 0, 1, 1, 2]], axis=2).mean(1)
+    fibre, matrix = m.material == 1, m.material == 0
+    at_surface = np.median(edge[(away < 0.7) & fibre])
+    assert np.median(edge[(to_axis < 1.5) & fibre]) > 1.4 * at_surface  # coarser cores
+    assert np.median(edge[(away > 3) & matrix]) > 1.4 * at_surface  # and matrix away
+
+
+def test_a_thin_gap_has_elements_across():
+    # two fibres 1 px apart: the matrix between them is not a single element thick
+    k = np.arange(N) + 0.5
+    c = np.vstack([np.column_stack([k, np.full(N, 18.0), np.full(N, x)]) for x in (13.5, 22.5)])
+    o = np.arange(0, len(c) + 1, N)
+    m = fibre_mesh(c, o, (N, H, W), 8.0, size=3.0, gap=1.0, resolve="shrink",
+                   optimize=False)  # fmt: skip
+    assert m.info["fibres"] == 2
+    p = m.points
+    between = (np.abs(p[:, 0] - 18.0) < 0.3) & (np.abs(p[:, 1] - 18.0) < 1.0)
+    assert between.sum() > 0  # nodes inside the 1 px gap, not only on its two faces
+
+
+def test_sizes_are_scaled_to_aim_at_a_number_of_elements():
+    c, o = lines()
+    c[:, 1:] += np.array([-5.0, 3.0])  # crossing the sides: remeshing keeps them matched
+    for target in (20_000, 60_000):
+        m = fibre_mesh(c, o, (N, H, W), 8.0, size=2.0, fibre_size=4.0, optimize=False,
+                       periodic=True, target_elements=target)  # fmt: skip
+        assert abs(m.n_elements / target - 1) <= 0.1 or m.info["mesh_passes"] == 4
+        assert abs(m.n_elements / target - 1) <= 0.25
+        assert m.info["fibre_size"] == pytest.approx(2 * m.info["size"])
+        assert m.info["size"] == pytest.approx(2.0 * m.info["size_scale"])
+        assert m.info["mesh_passes"] <= 2  # the grid's estimate starts close
+        assert m.info["periodic_pairs"] == len(m.periodic) > 0
+        check_conforming(m, ((0, W), (0, H), (0, N)))
 
 
 def test_periodic_mesh_matches_opposite_sides(tmp_path):
