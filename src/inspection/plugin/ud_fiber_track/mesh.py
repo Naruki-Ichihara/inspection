@@ -31,6 +31,9 @@ Needs gmsh (``pip install gmsh``; GPL).
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -508,6 +511,9 @@ def fibre_mesh(
     periodic_length: float | None = None,
     periodic_band: float | None = None,
     resolve: str = "shift",
+    fibre_size: float | None = None,
+    curvature: int = 16,
+    target_elements: int | None = None,
 ) -> FeMesh:
     """A conforming tetrahedral mesh of the fibres and the matrix of a stack (gmsh).
 
@@ -521,7 +527,21 @@ def fibre_mesh(
     diameter
         Fibre diameter [voxels].
     size
-        Element size [voxels]; default ``diameter / 4`` (smaller where surfaces curve).
+        Element size in the matrix away from the fibres [voxels]; default
+        ``diameter / 4``.
+    fibre_size
+        Element size in the fibres' cores [voxels]; default ``2 size``.
+    curvature
+        Elements around a fibre's circumference: the size at the fibres' surfaces,
+        ``pi diameter / curvature`` (at most ``size``). The sizes are graded by the
+        distance to the nearest fibre surface: they grow from the surfaces' by half the
+        distance, up to ``size`` in the matrix and ``fibre_size`` in the fibres, and a gap
+        of matrix between two fibres has at least two elements across.
+    target_elements
+        Aim at about this many elements: the sizes are scaled together (their ratios
+        kept; at least 6 elements around a circumference), first from an estimate, then
+        the mesh made again, a few times, until its number of elements is within 10 % of
+        this (or the passes run out). None: mesh once with the sizes given.
     sections
         Distance between the circles a fibre is lofted through [slices]; default
         ``diameter``.
@@ -555,7 +575,8 @@ def fibre_mesh(
         match by translation (:attr:`FeMesh.periodic`). The top and bottom are not.
     resolve
         Fibres closer than ``diameter + gap``: ``"shift"`` moves them apart, keeping their
-        diameter, to leave at least ``max(gap, 0.4 size)`` of matrix (thinner gaps make
+        diameter, to leave at least ``max(gap, 0.4 size)`` of matrix (``size`` as
+        scaled for ``target_elements``) (thinner gaps make
         poor elements; :func:`_shift_apart`; any left too close are dropped), ``"shrink"``
         shrinks them, down to ``min_diameter``, dropping the ones that would need more.
 
@@ -577,6 +598,14 @@ def fibre_mesh(
     if not np.isclose(sx, sy):
         raise ValueError(f"the in-plane voxel must be square, got {sx} x {sy}")
     size = 0.25 * d if size is None else float(size)
+    fibre_size = 2.0 * size if fibre_size is None else float(fibre_size)
+    if size <= 0 or fibre_size <= 0:
+        raise ValueError(f"element sizes must be > 0, got {size} and {fibre_size}")
+    curvature = int(curvature)
+    if curvature < 3:
+        raise ValueError(f"curvature must be at least 3 elements, got {curvature}")
+    if target_elements is not None and target_elements < 1000:
+        raise ValueError(f"target_elements must be at least 1000, got {target_elements}")
     sections = d if sections is None else float(sections)
     gap = 0.05 * d if gap is None else float(gap)
     min_diameter = 0.8 * d if min_diameter is None else float(min_diameter)
@@ -586,6 +615,9 @@ def fibre_mesh(
         raise ValueError(f"resolve must be 'shift' or 'shrink', got {resolve!r}")
     n, h, w = shape
     oz, oy, ox = (float(v) for v in origin)
+    scale = 1.0  # of the sizes given, for target_elements
+    if target_elements is not None:  # a first guess, so the gaps fit the sizes meshed
+        scale = _size_scale(len(offsets) - 1, shape, d, size, fibre_size, target_elements)
     timing = {}
     t0 = time.perf_counter()
 
@@ -619,7 +651,7 @@ def fibre_mesh(
         before = c
         # shifted fibres keep a little more matrix than the least gap: elements in a gap
         # much thinner than their size are poor
-        clearance = max(gap, 0.4 * size)
+        clearance = max(gap, 0.4 * scale * size)
 
         def tick(sweep, rnd, j, total, refinement=refinement):
             report(j, total, f"Moving fibres apart: pass {refinement + 1}, sweep {sweep}, "
@@ -758,23 +790,69 @@ def fibre_mesh(
             report(0, 0, "Matching the opposite sides")
         slaves = _set_periodic(gmsh, occ, bounds) if periodic else []
 
-        h_phys = size * sx
-        gmsh.option.setNumber("Mesh.MeshSizeMax", h_phys)
-        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.3 * h_phys)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
-        report(0, 0, "Meshing in 3D (gmsh)")
-        try:
-            gmsh.model.mesh.generate(3)
-        except Exception as exc:  # name the fibres (or sides) whose surfaces clash
-            import re
+        # sizes graded by the distance to the nearest fibre surface, on a grid over the
+        # box (gmsh's Structured field): fine at the surfaces and across thin gaps of
+        # matrix, growing into the matrix and into the fibres' cores
+        report(0, 0, "Grading the element sizes")
+        grid = _SizeGrid(c, zs, radii, shape, d, periodic, size, fibre_size, curvature)
+        fields = gmsh.model.mesh.field
+        for key in ("MeshSizeExtendFromBoundary", "MeshSizeFromPoints",
+                    "MeshSizeFromCurvature"):  # fmt: skip
+            gmsh.option.setNumber(f"Mesh.{key}", 0)
+        workdir = tempfile.mkdtemp(prefix="inspection_mesh_")
 
-            where = []
-            for tag in map(int, re.findall(r"surface (\d+)", str(exc))):
-                up, _ = gmsh.model.getAdjacencies(2, tag)
-                owners = sorted({int(kept[fibre_of[v]]) for v in up if v in fibre_of})
-                bb = [round(v, 1) for v in gmsh.model.getBoundingBox(2, tag)]
-                where.append(f"surface {tag}: fibres {owners or 'none (a side)'}, box {bb}")
-            raise RuntimeError(f"{exc} [{'; '.join(where)}]") from exc
+        def generate(scale: float) -> int:
+            path = os.path.join(workdir, f"sizes_{len(counts)}.bin")
+            lo, hi = grid.write(path, scale, (ox * sx, oy * sy, oz * sz), (sx, sy, sz))
+            fs = fields.add("Structured")
+            fields.setString(fs, "FileName", path)
+            fields.setNumber(fs, "TextFormat", 0)
+            fields.setNumber(fs, "SetOutsideValue", 1)
+            fields.setNumber(fs, "OutsideValue", hi)
+            fields.setAsBackgroundMesh(fs)
+            gmsh.option.setNumber("Mesh.MeshSizeMax", hi)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", 0.5 * lo)
+            try:
+                gmsh.model.mesh.generate(3)
+            except Exception as exc:  # name the fibres (or sides) whose surfaces clash
+                import re
+
+                where = []
+                for tag in map(int, re.findall(r"surface (\d+)", str(exc))):
+                    up, _ = gmsh.model.getAdjacencies(2, tag)
+                    owners = sorted({int(kept[fibre_of[v]]) for v in up if v in fibre_of})
+                    bb = [round(v, 1) for v in gmsh.model.getBoundingBox(2, tag)]
+                    where.append(f"surface {tag}: fibres {owners or 'none (a side)'}, box {bb}")
+                raise RuntimeError(f"{exc} [{'; '.join(where)}]") from exc
+            return int(sum(len(gmsh.model.mesh.getElementsByType(4, t)[0])
+                           for t in in_box))  # fmt: skip
+
+        counts: list[int] = []
+        scales: list[float] = []
+        try:
+            if target_elements is not None:  # the grid's estimate, better than the first
+                scale = grid.scale_for(target_elements)
+            report(0, 0, "Meshing in 3D (gmsh)")
+            counts.append(generate(scale))
+            scales.append(scale)
+            if target_elements is not None:
+                for _ in range(_TARGET_PASSES - 1):
+                    if abs(counts[-1] / target_elements - 1.0) <= _TARGET_TOLERANCE:
+                        break
+                    if len(counts) == 1:  # the estimate, corrected by the meshing
+                        bias = counts[-1] / grid.estimate(scales[-1])
+                        scale = grid.scale_for(target_elements / bias)
+                    else:  # count ~ scale^-p, p from the last two meshings
+                        p = -np.log(counts[-1] / counts[-2]) / np.log(scales[-1] / scales[-2])
+                        p = float(np.clip(p, 1.5, 3.5))
+                        scale = scales[-1] * (counts[-1] / target_elements) ** (1.0 / p)
+                    report(0, 0, f"Meshing in 3D (gmsh) again: {counts[-1]:,} elements, "
+                                 f"aiming at {target_elements:,}")  # fmt: skip
+                    gmsh.model.mesh.clear()
+                    counts.append(generate(scale))
+                    scales.append(scale)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
         timing["mesh"] = time.perf_counter() - t0 - sum(timing.values())
         report(0, 0, "Optimising the elements (gmsh)" if optimize else "Finishing the mesh")
         if optimize:  # Netgen does not keep a periodic mesh periodic (it hangs): gmsh's own
@@ -863,7 +941,11 @@ def fibre_mesh(
         "quality_p1": float(np.percentile(quality, 1)),
         "quality_below_0.1": int((quality < 0.1).sum()),
         "diameter": d,
-        "size": size,
+        **grid.sizes(scale),
+        "size_scale": scale,
+        "target_elements": target_elements,
+        "mesh_passes": len(counts),
+        "mesh_counts": counts,
         "sections": sections,
         "gap": gap,
         "optimize": bool(optimize),
@@ -880,6 +962,118 @@ def fibre_mesh(
         points, cells.astype(np.int32), material, fibre_ids, direction, info, info["ele_type"],
         pair_array,
     )  # fmt: skip
+
+
+_GROWTH = 0.5  # element size grows by this times the distance from a fibre surface
+_GAP_ELEMENTS = 2  # elements across a thin gap of matrix, at least
+_GRID_POINTS = 2e7  # of the size grid, at most
+
+
+class _SizeGrid:
+    """Element sizes graded by the distance to the nearest fibre surface, on a grid over
+    the box [voxels]: ``surface`` (from ``curvature``: elements around a circumference)
+    at the surfaces, growing by :data:`_GROWTH` times the distance up to ``size`` in the
+    matrix and ``fibre_size`` in a fibre's core; in the matrix also at most a
+    :data:`_GAP_ELEMENTS`-th of the gap to the nearest two fibres. Scaled as a whole, for
+    a number of elements; the circumference keeps at least 6 elements."""
+
+    def __init__(self, c, zs, radii, shape, d, periodic, size, fibre_size, curvature):
+        n, h, w = shape
+        self.d, self.size, self.fibre_size = d, size, fibre_size
+        self.surface = min(size, np.pi * d / curvature)
+        step = min(1.0, self.surface / 2.0)
+        dz = max(step, d / 2.0)
+        while (w / step + 1) * (h / step + 1) * (n / dz + 1) > _GRID_POINTS:
+            step, dz = 1.25 * step, 1.25 * dz
+        self.counts = (int(np.ceil(w / step)) + 1, int(np.ceil(h / step)) + 1,
+                       int(np.ceil(n / dz)) + 1)  # fmt: skip
+        nx, ny, nz = self.counts
+        self.step = (w / (nx - 1), h / (ny - 1), n / (nz - 1))  # voxels: x, y, z
+        cols, rows = np.meshgrid(np.linspace(0, w, nx), np.linspace(0, h, ny), indexing="ij")
+        query = np.column_stack([rows.ravel(), cols.ravel()])  # x outer, y inner
+        shifts = [(0.0, 0.0)]
+        if periodic:
+            shifts = [(a * h, b * w) for a in (-1, 0, 1) for b in (-1, 0, 1)]
+        shifts = np.array(shifts)
+        r = np.tile(radii, len(shifts))
+        k = min(2, len(r))
+        near = np.empty((2, nx * ny, nz), np.float32)  # signed distances, nearest two
+        for iz, z in enumerate(np.linspace(0, n, nz)):
+            j = int(np.clip(np.searchsorted(zs, z) - 1, 0, len(zs) - 2))
+            t = (z - zs[j]) / (zs[j + 1] - zs[j])
+            at = c[:, j] * (1 - t) + c[:, j + 1] * t  # (fibres, 2): row, col
+            pts = (at[None] + shifts[:, None]).reshape(-1, 2)
+            dist, idx = cKDTree(pts).query(query, k=k)
+            dist, idx = dist.reshape(len(query), k), idx.reshape(len(query), k)
+            sd = np.sort(dist - r[idx], axis=1)
+            near[0, :, iz] = sd[:, 0]
+            near[1, :, iz] = sd[:, -1] if k == 2 else np.inf
+        self.near = near
+        self.cell = float(np.prod(self.step))  # voxels per grid point
+
+    def sizes(self, scale: float) -> dict:
+        """The sizes at ``scale`` [voxels], and the elements around a circumference."""
+        surface = min(scale * self.surface, np.pi * self.d / 6.0)
+        return {
+            "size": max(scale * self.size, surface),
+            "fibre_size": max(scale * self.fibre_size, surface),
+            "surface_size": surface,
+            "curvature": int(round(np.pi * self.d / surface)),
+        }
+
+    def field(self, scale: float) -> np.ndarray:
+        """The sizes on the grid [voxels], ``(nx, ny, nz)``."""
+        z = self.sizes(scale)
+        s1, s2 = self.near
+        grow = z["surface_size"] + _GROWTH * np.abs(s1)
+        gap = np.maximum(0.3 * z["surface_size"], (s1 + s2) / _GAP_ELEMENTS)
+        matrix = np.minimum(np.minimum(z["size"], grow), gap)
+        out = np.where(s1 < 0, np.minimum(z["fibre_size"], grow), matrix)
+        return out.reshape(self.counts)
+
+    def estimate(self, scale: float) -> float:
+        """Elements a mesh of these sizes is expected to have."""
+        return float((self.cell / self.field(scale).astype(np.float64) ** 3).sum()
+                     / _TETS_PER_VOLUME)
+
+    def scale_for(self, target: float) -> float:
+        """The scale whose estimate is ``target`` (the estimate falls as it grows)."""
+        lo, hi = 1e-3, 1e3
+        for _ in range(60):
+            mid = np.sqrt(lo * hi)
+            lo, hi = (mid, hi) if self.estimate(mid) > target else (lo, mid)
+        return float(np.sqrt(lo * hi))
+
+    def write(self, path, scale, origin, spacing) -> tuple[float, float]:
+        """The grid for gmsh (physical units), in its binary Structured format; returns
+        the least and largest size."""
+        sx, sy, sz = spacing
+        values = self.field(scale).astype(np.float64) * sx  # the voxel is square in x, y
+        with open(path, "wb") as f:
+            np.asarray(origin, np.float64).tofile(f)
+            np.array([self.step[0] * sx, self.step[1] * sy, self.step[2] * sz]).tofile(f)
+            np.asarray(self.counts, np.int32).tofile(f)
+            values.tofile(f)
+        return float(values.min()), float(values.max())
+
+
+_TARGET_PASSES = 4  # meshings at most, aiming at target_elements
+_TARGET_TOLERANCE = 0.1
+_TETS_PER_VOLUME = 0.25  # elements of size h: about volume / (this h^3), from gmsh's meshes
+_TETS_ROUGH = 0.1  # the same for the rough first guess, before the sizes are graded
+
+
+def _size_scale(
+    lines: int, shape: tuple[int, int, int], d: float, size: float, fibre_size: float,
+    target: int,
+) -> float:  # fmt: skip
+    """First guess of the factor on the element sizes giving ``target`` elements: from the
+    volumes of matrix and fibres (all lines taken as fibres crossing the stack)."""
+    n, h, w = shape
+    total = float(n * h * w)
+    fibres = min(0.8 * total, lines * np.pi * d * d / 4.0 * n)
+    count = ((total - fibres) / size**3 + fibres / fibre_size**3) / _TETS_ROUGH
+    return float((count / target) ** (1.0 / 3.0))
 
 
 def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
@@ -910,8 +1104,8 @@ def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
             # on its own, so the outlines differ by a fraction of a micrometre: the
             # extents still agree to rounding, but the area of a thin strip between two
             # fibres, or of a fibre leaving the side part way up, can be a few parts in a
-            # hundred off and its centre move along the strip by a part in a hundred of
-            # its length; hence allowances that grow with the face's length. The
+            # hundred off and its centre move along the strip by as much of its length;
+            # hence allowances that grow with the face's length and area mismatch. The
             # extents, matched on all six bounds, are what tell faces apart
             length = (bx[3:] - bx[:3]).max()
             allowed = 5e-2 * area + 5e-4 * scale * length
@@ -923,8 +1117,11 @@ def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
                 if ext > 1e-2 * scale or abs(a - area) > allowed:
                     continue
                 dist = np.linalg.norm(c - move - com)
+                # a strip a fraction shorter at one end has its centre moved by about
+                # that fraction of its length
+                slack = dist - abs(a - area) / max(area, 1e-300) * length
                 if ext + dist < best_d:
-                    best, best_d, best_dist = m, ext + dist, dist
+                    best, best_d, best_dist = m, ext + dist, slack
             if best is None or best_dist > 1e-2 * (scale + length):
                 bb = [round(v, 2) for v in bx]
                 raise RuntimeError(
