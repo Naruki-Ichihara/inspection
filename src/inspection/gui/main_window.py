@@ -44,6 +44,7 @@ from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
 from inspection.gui.scene_io import load_scene, save_scene
 from inspection.gui.settings import AppSettings, SettingsDialog
 from inspection.gui.state import ViewerState, auto_window
+from inspection.gui.theme import THEMES, apply_theme
 from inspection.gui.view2d import SliceView
 from inspection.gui.view3d import Viewer3D
 from inspection.gui.worker import ReadWorker, start_read
@@ -128,6 +129,8 @@ class MainWindow(QMainWindow):
         self._mesh_timer.setSingleShot(True)
         self._mesh_timer.setInterval(40)
         self._mesh_timer.timeout.connect(self._draw_meshes)
+        self._cutaway_sides: list[int] | None = None  # as last drawn
+        self.view3d.cameraMoved.connect(self._camera_moved)
         self.panel.autoWindowRequested.connect(self._auto_window)
         dock = QDockWidget("Display", self)
         dock.setObjectName("display")
@@ -312,6 +315,17 @@ class MainWindow(QMainWindow):
             view_menu.addAction(action)
             self.layout_actions[key] = action
         view_menu.addSeparator()
+        theme_menu = view_menu.addMenu("&Theme")
+        themes = QActionGroup(self)
+        self.theme_actions = {}
+        for key, label in THEMES.items():
+            action = QAction(label, self, checkable=True)
+            action.setChecked(key == self.settings.theme)
+            action.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            themes.addAction(action)
+            theme_menu.addAction(action)
+            self.theme_actions[key] = action
+        view_menu.addSeparator()
         reset = QAction("&Reset cameras", self)
         reset.setShortcut("R")
         reset.triggered.connect(self.reset_cameras)
@@ -338,6 +352,13 @@ class MainWindow(QMainWindow):
             for view in self.views2d:
                 view.reset_camera()
 
+    def set_theme(self, name: str) -> None:
+        """View → Theme: light, dark or the system's, kept for the next start."""
+        apply_theme(name)
+        self.theme_actions[name].setChecked(True)
+        self.settings.theme = name
+        self.settings.save()
+
     def reset_cameras(self) -> None:
         self.view3d.reset_camera()
         for view in self.views2d:
@@ -356,9 +377,35 @@ class MainWindow(QMainWindow):
         if any(isinstance(r, MeshLayer) and r.shown for r in self.state.results):
             self._mesh_timer.start()
 
+    def _cutaway(self) -> tuple[list[float | None], list[int]]:
+        """The planes of the slices shown, ``(x, y, z)``, and the side of each away from
+        the camera (-1 low, +1 high): the corner on the camera's side is cut out."""
+        s = self.state
+        camera = self.view3d.camera_position()
+        values, sides = [], []
+        for xyz in range(3):
+            axis = 2 - xyz  # coordinate (x, y, z) <- array axis (z, y, x)
+            value = (s.slices[axis] + 0.5) * s.spacing[axis]
+            values.append(value if s.visible[axis] else None)
+            sides.append(-1 if camera[xyz] > value else 1)
+        self._cutaway_sides = sides
+        return values, sides
+
+    def _camera_moved(self) -> None:
+        """The view turned: redraw a cut-away mesh if the camera crossed a slice."""
+        if not any(
+            isinstance(r, MeshLayer) and r.shown and r.draw == "cutaway"
+            for r in self.state.results
+        ):
+            return
+        sides = self._cutaway_sides
+        if sides != self._cutaway()[1] or sides is None:
+            self._mesh_timer.start()
+
     def _draw_meshes(self) -> None:
         """Draw the shown FE meshes: cut by the slice in the 2D views; in 3D cut by the
-        slices shown, their whole elements there, or the outer surface."""
+        slices shown, their whole elements there, the outer surface, or cut away towards
+        the viewer at the slices shown."""
         s = self.state
         shown = [r for r in s.results if isinstance(r, MeshLayer) and r.shown]
         if s.volume is None:
@@ -368,10 +415,13 @@ class MainWindow(QMainWindow):
             o = overlay(r)
             if r.draw == "surface":
                 in_3d.append(mesh_actor(o.surface(), r.opacity, flat=False))
+            if r.draw == "cutaway":
+                values, sides = self._cutaway()
+                in_3d.append(mesh_actor(o.cutaway(values, sides), r.opacity, flat=False))
             for axis in range(3):
                 xyz = 2 - axis  # array axis (z, y, x) -> coordinate (x, y, z)
                 value = (s.slices[axis] + 0.5) * s.spacing[axis]
-                if r.draw != "surface" and s.visible[axis]:
+                if r.draw in ("cut", "whole") and s.visible[axis]:
                     whole = r.draw == "whole"
                     data = o.whole(xyz, value) if whole else o.cut(xyz, value)
                     in_3d.append(mesh_actor(data, r.opacity, flat=not whole))

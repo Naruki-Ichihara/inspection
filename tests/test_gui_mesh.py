@@ -117,3 +117,45 @@ def test_overlay_cuts_whole_elements_and_surface(mesh):
     assert (np.isclose(sp, lo) | np.isclose(sp, hi)).any(axis=1).all()
     # outside the mesh: nothing
     assert o.cut(2, 0.5).GetNumberOfCells() == 0
+
+
+def test_overlay_cuts_the_mesh_away_at_the_slices(mesh):
+    o = MeshOverlay(mesh)
+    lo, hi = mesh.points.min(axis=0), mesh.points.max(axis=0)
+    cut = lo + np.array([0.6, 0.4, 0.5]) * (hi - lo)
+    # the corner above both x and y cut out: the low sides kept
+    away = o.cutaway([cut[0], cut[1], None], [-1, -1, -1])
+    p = np.array([away.GetPoint(i) for i in range(away.GetNumberOfPoints())])
+    assert np.isin(p, mesh.points).all(axis=1).all()  # whole elements: mesh nodes only
+    np.testing.assert_allclose(p.min(axis=0), lo, atol=1e-9)
+    np.testing.assert_allclose(p.max(axis=0), hi, atol=1e-9)  # the rest is all there
+    # nothing deep in the corner cut out: past both planes by more than an element
+    assert not ((p[:, 0] > cut[0] + 4.0) & (p[:, 1] > cut[1] + 4.0)).any()
+    # but the planes' faces are in it, near the planes
+    assert ((p[:, 0] > cut[0]) & (p[:, 1] > cut[1])).any()
+    colours = away.GetCellData().GetScalars()
+    assert colours is not None and colours.GetNumberOfTuples() == away.GetNumberOfCells()
+    # the other side of x: the corner below x and above y cut out
+    other = o.cutaway([cut[0], cut[1], None], [1, -1, -1])
+    q = np.array([other.GetPoint(i) for i in range(other.GetNumberOfPoints())])
+    assert not ((q[:, 0] < cut[0] - 4.0) & (q[:, 1] > cut[1] + 4.0)).any()
+    # nothing limited: the outer surface; a plane past the mesh: all of it
+    assert o.cutaway([None, None, None], [-1, -1, -1]) is o.surface()
+    assert o.cutaway([None, None, lo[2] - 1.0], [1, 1, 1]).GetNumberOfCells() > 0
+
+
+def test_the_cutaway_cuts_out_the_corner_towards_the_camera(mesh, window):
+    w = window
+    w.add_result(layer(mesh, draw="cutaway"))
+    s = w.state
+    values = np.array([(s.slices[2 - xyz] + 0.5) * s.spacing[2 - xyz] for xyz in range(3)])
+    for corner, expect in (((1e3, 1e3, 1e3), [-1, -1, -1]), ((-1e3, 1e3, -1e3), [1, -1, 1])):
+        w.view3d.plotter.camera.position = corner
+        w._draw_meshes()
+        assert w._cutaway_sides == expect
+        data = w.view3d._mesh_actors[0].GetMapper().GetInput()
+        p = np.array([data.GetPoint(i) for i in range(data.GetNumberOfPoints())])
+        # nothing deep in the corner on the camera's side of all three planes
+        toward = -np.array(expect)
+        deep = ((p - values) * toward > 4.0).all(axis=1)
+        assert not deep.any()

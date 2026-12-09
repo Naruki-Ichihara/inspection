@@ -282,6 +282,7 @@ MESH_DRAW = {
     "cut": "Cut by the slices",
     "whole": "Whole elements at the slices (3D)",
     "surface": "Outer surface (3D)",
+    "cutaway": "Cut away towards the viewer (3D)",
 }
 """How a mesh is drawn; the 2D views always show it cut by their slice."""
 

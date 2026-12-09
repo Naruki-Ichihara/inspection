@@ -8,7 +8,10 @@ The mesh's nodes are already in world coordinates (physical units, ``(x, y, z)``
   quadrilateral each, in the slice's plane (2D and 3D);
 * **whole**: those elements whole, without cutting them: the outer faces of the layer of
   elements across the plane (3D);
-* **surface**: the outer faces of the whole mesh (3D).
+* **surface**: the outer faces of the whole mesh (3D);
+* **cutaway**: the mesh with the corner towards the viewer cut out at the slices shown
+  (the part on the viewer's side of every one of them), so the slices show in that corner
+  and the mesh around it; the elements at the planes whole, in their own shapes (3D).
 
 Each face is filled in its material's colour (:data:`~inspection.gui.results.MESH_COLORS`)
 and its edges are drawn, so the elements show. Quadratic elements are drawn by their
@@ -130,6 +133,23 @@ class MeshOverlay:
             return vtkPolyData()
         faces, material = _outer_faces(self.cells[near], self.mesh.material[near])
         return self._faces(faces, material)
+
+    def cutaway(self, values: list[float | None], sides: list[int]) -> vtkPolyData:
+        """The mesh with the corner cut out that lies on the near side of every plane
+        ``coordinate = values`` (x, y, z; None: not limited); ``sides`` gives the side kept
+        of each, -1 the low side, +1 the high one. The elements reaching a kept side of
+        any plane are drawn whole, not cut: the outer faces of that block, so the elements
+        at the planes show their own shapes."""
+        limits = [(a, v, sides[a]) for a, v in enumerate(values) if v is not None]
+        if not limits:
+            return self.surface()
+        keep = np.zeros(len(self.cells), bool)
+        for a, v, side in limits:
+            keep |= self.lo[:, a] < v if side < 0 else self.hi[:, a] > v
+        among = np.flatnonzero(keep)
+        if among.size == 0:
+            return vtkPolyData()
+        return self._faces(*_outer_faces(self.cells[among], self.mesh.material[among]))
 
     def surface(self) -> vtkPolyData:
         """The outer faces of the whole mesh (made once)."""

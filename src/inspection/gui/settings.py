@@ -33,6 +33,8 @@ class AppSettings:
     """Axes preview: voxels along the longest axis of the reduced copy."""
     layout: str = "3d"
     """View layout, ``"3d"`` or ``"four"`` (set from the View menu)."""
+    theme: str = "dark"
+    """``"dark"``, ``"light"`` or ``"system"`` (set from View → Theme)."""
 
     @classmethod
     def load(cls) -> AppSettings:
