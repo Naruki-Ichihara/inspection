@@ -151,25 +151,15 @@ def test_markers_never_join_separate_objects():
     assert lab.max() == 2 and lab[15, 12] != lab[15, 45]
 
 
-def test_split_by_probability_uses_the_centres():
-    from inspection.segmentation import probability_markers, split_by_probability
+def test_probability_markers_one_per_centre():
+    from inspection.segmentation import probability_markers
 
-    # two disks overlapping so much that the distance map has a single maximum
-    img = disk((24, 40), 12, 16, 8) | disk((24, 40), 12, 22, 8)
-    assert split(img, min_distance=4).max() == 1
     yy, xx = np.mgrid[:24, :40] + 0.5
     prob = np.exp(-((yy - 12) ** 2 + (xx - 16) ** 2) / 4)
     prob += np.exp(-((yy - 12) ** 2 + (xx - 22) ** 2) / 4)
-    lab = split_by_probability(img, prob, min_distance=4)
-    assert lab.max() == 2 and (lab > 0).sum() == img.sum()
-    assert lab[12, 12] != lab[12, 27]
-    # an object with no centre keeps a label; low probability gives no marker
-    speck = img.copy()
-    speck[2, 2] = True
-    assert split_by_probability(speck, prob, 4).max() == 3
-    assert not probability_markers(prob * 0.1, 4, threshold=0.3).any()
-    with pytest.raises(ValueError):
-        split_by_probability(img, prob[:5], 4)
+    markers = probability_markers(prob, 4)
+    assert markers.max() == 2 and markers[12, 16] != markers[12, 22]
+    assert not probability_markers(prob * 0.1, 4, threshold=0.3).any()  # too low
 
 
 def test_split_at_peaks_keeps_a_faint_peak_and_drops_a_flat_speck():

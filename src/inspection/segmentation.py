@@ -55,7 +55,6 @@ __all__ = [
     "probability_markers",
     "split",
     "split_at_peaks",
-    "split_by_probability",
     "split_stack",
     "watershed",
 ]
@@ -233,48 +232,6 @@ def probability_markers(
     renumber = np.zeros(int(groups.max()) + 1, dtype=np.int32)
     renumber[used] = np.arange(1, used.size + 1, dtype=np.int32)
     return np.where(peaks, renumber[groups], 0).astype(np.int32)
-
-
-def split_by_probability(
-    binary: np.ndarray,
-    probability: np.ndarray,
-    min_distance: int = 3,
-    threshold: float = 0.3,
-    weight: float | None = None,
-) -> np.ndarray:
-    """Split the objects of a 2D binary image at learnt centres.
-
-    The markers are the maxima of ``probability`` (:func:`probability_markers`, inside
-    ``binary``); an object without one gets a marker at its deepest pixel, so nothing is
-    removed. The relief flooded is ``-(d + weight p)``: the distance ``d`` to the
-    background raised by the probability ``p``, so the boundaries fall where both are
-    low.
-
-    Parameters
-    ----------
-    binary
-        2D boolean image of the objects (e.g. the fibre classes of a segmentation).
-    probability
-        2D probability of the object centres, in [0, 1].
-    min_distance, threshold
-        As in :func:`probability_markers`.
-    weight
-        Weight of the probability in the relief [pixels]; default ``min_distance``.
-
-    Returns
-    -------
-    numpy.ndarray
-        ``int32`` labels ``1 ... n``, 0 in the background.
-    """
-    binary = np.asarray(binary, dtype=bool)
-    if binary.shape != np.shape(probability):
-        raise ValueError(f"binary {binary.shape} and probability must be equal")
-    distance = ndimage.distance_transform_edt(binary)
-    markers = probability_markers(probability, min_distance, threshold, binary)
-    objects, n_objects = ndimage.label(binary, structure=_EIGHT)
-    markers = _complete(markers, distance, objects, n_objects)
-    w = float(min_distance if weight is None else weight)
-    return watershed(-(distance + w * np.asarray(probability, np.float64)), markers, binary)
 
 
 def split_at_peaks(

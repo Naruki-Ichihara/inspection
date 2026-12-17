@@ -154,7 +154,10 @@ class Segmenter:
 
     def features(self, i: int) -> np.ndarray:
         """Normalised features of slice ``i``, shape ``(H, W, F)``."""
-        f = gaussian_features(self.stack[i], self.settings.sigmas, self.settings.workers)
+        return self._features(self.stack[i])
+
+    def _features(self, grey: np.ndarray) -> np.ndarray:
+        f = gaussian_features(grey, self.settings.sigmas, self.settings.workers)
         f -= self.mean
         f /= self.std
         return f
@@ -182,10 +185,7 @@ class Segmenter:
         """Leaf of every pixel of ``grey`` in ``mask``; -1 outside."""
         a = np.full(mask.shape, -1, dtype=np.int32)
         if mask.any():
-            f = gaussian_features(grey, self.settings.sigmas, self.settings.workers)
-            f -= self.mean
-            f /= self.std
-            a[mask] = self.tree.assign(f[mask])
+            a[mask] = self.tree.assign(self._features(grey)[mask])
         return a
 
     # --- annotation ---------------------------------------------------------------------
