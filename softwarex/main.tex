@@ -1,0 +1,154 @@
+%% main.tex -- SoftwareX original software publication
+%% Based on softwarex-osp-template.tex (Elsevier, elsarticle). Requirements from the
+%% template: the five numbered sections below are mandatory; at most 4,000 words and about
+%% 6 pages of main text (excluding metadata, tables, figures, references); at most 6
+%% figures; a public GitHub repository with README.md and a licence file.
+\documentclass[preprint,12pt,a4paper]{elsarticle}
+
+\usepackage{amssymb}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\setlength{\parindent}{0pt}
+%\usepackage{lineno}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\bfseries,
+  commentstyle=\color{gray},
+  columns=fullflexible,
+  frame=single,
+  breaklines=true,
+}
+
+\graphicspath{{figures/}}
+
+\journal{SoftwareX}
+
+\begin{document}
+\renewcommand{\labelenumii}{\arabic{enumi}.\arabic{enumii}}
+
+\begin{frontmatter}
+
+\title{An open-source toolkit for X-ray computed tomography analysis of fiber reinforced composites}
+
+\author[a]{Naruki Ichihara\corref{cor1}}
+\ead{ichihara-naruki@g.ecc.u-tokyo.ac.jp}
+\author[a,b]{Sota Oshima}
+\author[c]{Kosuke Takahashi}
+
+\cortext[cor1]{Corresponding author}
+
+\address[a]{Department of Aeronautics and Astronautics, School of Engineering, The University of Tokyo, Tokyo, Japan}
+\address[b]{Division of Mechanical Systems Engineering, Tokyo University of Agriculture and Technology, Tokyo, Japan}
+\address[c]{Faculty of Engineering, Hokkaido University, Sapporo, Japan}
+
+\begin{abstract}
+%% Ca. 100 words
+Abstract.
+\end{abstract}
+
+\begin{keyword}
+X-ray computed tomography \sep Fiber orientation \sep Fiber tracking \sep Finite element mesh \sep Periodic microstructure \sep Carbon fiber reinforced plastics
+\end{keyword}
+
+\end{frontmatter}
+
+%\linenumbers
+
+\section*{Required Metadata}
+\label{sec:metadata}
+
+\section*{Current code version}
+\label{sec:code}
+
+\begin{table}[!h]
+\begin{tabular}{|l|p{5.8cm}|p{5.8cm}|}
+\hline
+\textbf{Nr.} & \textbf{Code metadata description} & \textbf{Please fill in this column} \\
+\hline
+C1 & Current code version & v0.0.1 \\
+\hline
+C2 & Permanent GitHub link to code/repository used for this code version & \url{https://github.com/Naruki-Ichihara/inspection} \\
+\hline
+C3 & Legal Code License & MIT License \\
+\hline
+C4 & Code versioning system used & git \\
+\hline
+C5 & Software code languages, tools, and services used & Python, numba \\
+\hline
+C6 & Compilation requirements, operating environments \& dependencies & Python 3.11 or later; numba, NumPy, SciPy, Pillow, pydicom, PyYAML, tifffile; viewer: PySide6, PyVista, pyvistaqt, Matplotlib; meshes: gmsh. Windows installer available. \\
+\hline
+C7 & If available Link to developer documentation/manual & \url{https://naruki-ichihara.github.io/inspection/} \\
+\hline
+C8 & Support email for questions & ichihara-naruki@g.ecc.u-tokyo.ac.jp \\
+\hline
+\end{tabular}
+\caption{Code metadata (mandatory)}
+\label{tab:metadata}
+\end{table}
+
+\section{Motivation and significance}
+\label{sec:motivation}
+%% Scientific background and motivation; the problem the software solves; how it
+%% contributes to scientific discovery (cite a paper using it); how the user uses it;
+%% related work.
+
+\section{Software description}
+\label{sec:description}
+%% Describe the software in enough detail to understand its impact.
+
+\subsection{Software architecture}
+\label{sec:architecture}
+%% Overview of the architecture, preferably with a figure of the components.
+
+\subsection{Software functionalities}
+\label{sec:functionalities}
+%% The major functionalities.
+
+\subsection{Sample code snippets analysis}
+\label{sec:snippets}
+%% Optional.
+
+\begin{lstlisting}
+from inspection.io import read_volume
+from inspection.plugin.ud_fiber_track.mesh import fibre_mesh
+\end{lstlisting}
+
+\section{Illustrative examples}
+\label{sec:examples}
+%% At least one example demonstrating the major functions. Optional: one MP4 video
+%% (max. 150 MB, 640 x 480, 30 fps) as a supplementary file.
+
+\section{Impact}
+\label{sec:impact}
+%% The main section: new research questions; improvement of existing ones; changes to
+%% users' daily practice; how widespread the use is; commercial use. Points 1 and 2 are
+%% best shown by citable publications.
+
+\section{Conclusions}
+\label{sec:conclusions}
+%% Mandatory summary of the software based on the sections above.
+
+\section*{CRediT authorship contribution statement}
+\textbf{Naruki Ichihara:} Conceptualization, Methodology, Software, Writing -- original draft.
+
+\section*{Declaration of competing interest}
+The authors declare that they have no known competing financial interests or personal
+relationships that could have appeared to influence the work reported in this paper.
+
+\section*{Acknowledgements}
+\label{sec:acknowledgements}
+
+\bibliographystyle{elsarticle-num}
+\bibliography{refs}
+
+\section*{Current executable software version}
+\label{sec:executable}
+%% Optional in the template: the executable (Windows installer) of this version,
+%% https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.0.1
+
+\end{document}

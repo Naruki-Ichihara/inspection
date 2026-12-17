@@ -233,5 +233,9 @@ __marimo__/
 !/packaging/*.spec
 /packaging/output/
 
-# Paper drafts, kept local
+# Paper drafts, kept local (their own repository); the SoftwareX paper is in softwarex/
 /paper/
+
+# Working files at the top level (meshes, scenes)
+/*.npz
+/*.inscene

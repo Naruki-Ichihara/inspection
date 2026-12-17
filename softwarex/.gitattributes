@@ -1,0 +1,6 @@
+# the files run inside the Linux container: keep LF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.pdf binary
+*.png binary
+*.eps binary

@@ -1,0 +1,19 @@
+services:
+  # One-shot build:            docker compose run --rm latex
+  latex:
+    build: .
+    image: paper-tex-softwarex:latest
+    volumes:
+      - .:/work
+    working_dir: /work
+    command: ["latexmk", "main.tex"]
+
+  # Continuous build on save:  docker compose --profile watch up watch
+  watch:
+    image: paper-tex-softwarex:latest
+    volumes:
+      - .:/work
+    working_dir: /work
+    # -pvc: rebuild on change; -view=none: no viewer inside the container
+    command: ["latexmk", "-pvc", "-view=none", "main.tex"]
+    profiles: ["watch"]

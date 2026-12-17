@@ -1,0 +1,12 @@
+# latexmk settings (used by compose services, Dev Container, LaTeX Workshop)
+$pdf_mode = 1;            # pdflatex -> PDF (default would be latex -> DVI)
+
+# Build inside the container, then copy the results to main/build/.
+# pdfTeX writing directly to a synced bind mount (SynologyDrive) produced PDFs
+# with zero-filled holes (blank pages); a sequential copy avoids this.
+$out_dir  = '/tmp/build';
+$pdflatex = 'pdflatex -synctex=1 -interaction=nonstopmode -file-line-error %O %S; '
+          . 'rc=$?; mkdir -p build; '
+          . 'for f in main.pdf main.synctex.gz main.log; do '
+          . '  [ -f /tmp/build/$f ] && cp /tmp/build/$f build/$f.tmp && mv -f build/$f.tmp build/$f; '
+          . 'done; exit $rc';
