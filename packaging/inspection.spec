@@ -69,6 +69,8 @@ a = Analysis(
         "jupyter_server_proxy",
         "ipywidgets",
         "notebook",
+        # pulled in through imageio (pyvista's movie writer): a 100 MB ffmpeg executable
+        "imageio_ffmpeg",
         # development tools: pyvista loads its mypy plugin whenever mypy is installed,
         # and a frozen mypy (compiled with mypyc) misses its helper modules
         "mypy",
