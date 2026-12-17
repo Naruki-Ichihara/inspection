@@ -72,8 +72,24 @@ def test_canvas_paints_inside_the_mask(setup):
     assert painted[10, 5:20].all() and not painted[:, 20:].any()
 
 
+def test_typed_brush_radius_applies_without_enter(setup):
+    from PySide6.QtTest import QTest
+
+    _, iw, _ = setup
+    iw.brush.selectAll()
+    QTest.keyClicks(iw.brush, "8")  # no Enter, no focus change
+    assert iw.canvas.radius == 8
+
+
+def classes_only(iw):
+    """No class ticked Fibre: Apply gives the classes alone (no cross-sections)."""
+    iw.classes[0][2] = False
+    iw._sync_classes()
+
+
 def test_build_propagate_apply(setup, qtbot):
     w, iw, truth = setup
+    classes_only(iw)
     annotate(iw, truth)
     assert list(iw.annotations) == [iw.slider.value()]
     iw.build()
@@ -305,3 +321,141 @@ def test_marked_fibres_split_into_cross_sections(setup, qtbot):
     uw = w.ud_fibres()  # UD fibre tracking takes the cross-sections like Otsu's objects
     names = [uw.source.itemText(i) for i in range(uw.source.count())]
     assert "InSegt cross-sections · box" in names
+
+
+def two_regions(w):
+    """A second box beside the first, of another size."""
+    s = w.state
+    s.rois.append(Box("other", z=(0, 4), y=(2, 30), x=(6, 40)))
+    s.roi_visible.append(True)
+    s.roi_colors.append("#56B4E9")
+    w.roi_panel.sync()
+    w.roi_panel.roisChanged.emit()
+
+
+def test_annotations_of_one_region_teach_another(setup, qtbot):
+    w, iw, truth = setup
+    classes_only(iw)
+    _, full = disks()
+    two_regions(w)
+    annotate(iw, truth)  # in "box" only
+    k = iw.slider.value()
+    iw.region.setCurrentIndex(1)  # "other": nothing drawn here
+    assert iw.roi.name == "other" and not iw.annotations
+    assert set(iw.library) == {("box", 0)} and iw.forget_button.isEnabled()
+    iw.build()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    assert iw.segmenter.n_examples == 1 and "annotated in box" in iw.model_info.text()
+    other = full[2:30, 6:40]
+    assert np.mean(iw.canvas.segmentation == other) > 0.9  # learnt from "box" alone
+    assert iw.apply_button.isEnabled()
+    with qtbot.waitSignal(iw.resultReady, timeout=30000):
+        iw.apply()
+    qtbot.waitUntil(lambda: iw._thread is None)
+    layer = w.state.results[-1]
+    assert layer.region == "other" and np.mean(layer.labels == other[None]) > 0.9
+    assert layer.params["learnt_from_regions"] == ["box"] and layer.params["borrowed_slices"] == 1
+    assert "borrowed_grey" in layer.inputs and layer.inputs["borrowed_regions"][0] == "box"
+
+    # back in "box": its strokes are there to edit, and "other" has none to lend
+    iw.region.setCurrentIndex(0)
+    assert list(iw.annotations) == [k] and iw.library == {}
+    # unticked, or forgotten: only the region's own annotations count
+    iw.region.setCurrentIndex(1)
+    iw.borrow.setChecked(False)
+    assert not iw.borrowed() and not iw.apply_button.isEnabled()
+    iw.borrow.setChecked(True)
+    iw.forget_other_regions()
+    assert iw.library == {} and not iw.forget_button.isEnabled()
+
+
+def test_a_run_learnt_from_other_regions_is_edited_with_them(setup, qtbot):
+    w, iw, truth = setup
+    two_regions(w)
+    annotate(iw, truth)
+    iw.region.setCurrentIndex(1)
+    iw.build()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    with qtbot.waitSignal(iw.resultReady, timeout=30000):
+        iw.apply()
+    qtbot.waitUntil(lambda: iw._thread is None)
+    layer = w.state.results[-1]
+    iw.forget_other_regions()
+    note = iw._restore_run(layer)
+    assert note == "" and iw.roi.name == "other"
+    assert set(iw.library) == {("box", 0)}
+    (item,) = iw.library[("box", 0)].values()
+    assert item.grey.shape == (40, 44) and (item.annotation > 0).any()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    assert iw.segmenter.n_examples == 1
+
+
+def test_deleting_a_class_reaches_the_other_regions(setup, qtbot, monkeypatch):
+    w, iw, truth = setup
+    two_regions(w)
+    annotate(iw, truth)
+    iw.region.setCurrentIndex(1)
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    iw.class_list.setCurrentItem(iw.class_list.topLevelItem(0))  # Fibre
+    iw.delete_class()
+    (item,) = iw.library[("box", 0)].values()
+    assert set(np.unique(item.annotation)) <= {0, 1}  # Matrix (was 2) is now 1
+
+
+def test_apply_overwrites_the_result_of_the_region_and_plane(setup, qtbot):
+    w, iw, truth = setup
+    classes_only(iw)
+    two_regions(w)
+    annotate(iw, truth)
+    iw.build()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+
+    def apply():
+        with qtbot.waitSignal(iw.resultReady, timeout=30000):
+            iw.apply()
+        qtbot.waitUntil(lambda: iw._thread is None)
+        return w.state.results[-1] if len(w.state.results) else None
+
+    first = apply()
+    second = apply()  # again on "box": in its place, not beside it
+    assert w.state.results == [second] and second.params["run"] == first.params["run"]
+    # another region: a result of its own, then overwritten in turn
+    iw.region.setCurrentIndex(1)
+    iw.build()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    other = apply()
+    assert [r.region for r in w.state.results] == ["box", "other"]
+    assert apply().params["run"] == other.params["run"] and len(w.state.results) == 2
+    # Edit brings "box" back with no editing mode; applying overwrites "box"'s result
+    w.edit_result(w.state.results[0])
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    assert iw.roi.name == "box" and iw.editing is None and not iw.edit_bar.isVisibleTo(iw)
+    with qtbot.waitSignal(iw.resultReady, timeout=30000):
+        iw.apply()
+    qtbot.waitUntil(lambda: iw._thread is None)
+    assert [r.region for r in w.state.results] == ["box", "other"]
+    assert w.state.results[0].params["run"] == first.params["run"]
+
+
+def test_cross_sections_without_marked_fibres(setup, qtbot):
+    """The cross-sections come from the fibre probability's peaks: no centres needed."""
+    w, iw, truth = setup
+    annotate(iw, truth)
+    assert not any(iw.centre_points.values())
+    iw.build()
+    qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
+    iw.preview_objects.setChecked(True)
+    assert not iw.canvas.objects_item.pixmap().isNull()
+    results = []
+    iw.resultReady.connect(results.append)
+    iw.apply()
+    qtbot.waitUntil(lambda: iw._thread is None and len(results) == 2, timeout=30000)
+    _, objects = results
+    assert isinstance(objects, ObjectLayer) and objects.params["fibres_marked"] == 0
+    assert objects.params["peak_threshold"] == 0.5 and objects.params["body_threshold"] == 0.4
+    assert objects.count > 0
+    # the cross-sections lie on the fibres (their rims may reach just beyond)
+    on = objects.labels > 0
+    assert np.mean(np.broadcast_to(truth, on.shape)[on] == 1) > 0.8

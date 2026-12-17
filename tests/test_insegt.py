@@ -278,3 +278,39 @@ def test_segment_all_with_a_class_probability(stack):
     np.testing.assert_allclose(prob[1] / 255.0, seg.probabilities(1)[..., 1], atol=0.5 / 255 + 1e-6)
     with pytest.raises(ValueError):
         seg.segment_all(probability_of=3)
+    # several classes: their sum (here all: one everywhere)
+    _, both = seg.segment_all(probability_of=(1, 2))
+    np.testing.assert_allclose(
+        both[1] / 255.0, seg.probabilities(1).sum(axis=-1).clip(0, 1), atol=0.5 / 255 + 1e-6
+    )
+    with pytest.raises(ValueError):
+        seg.segment_all(probability_of=(1, 3))
+
+
+def test_examples_from_another_stack_teach_the_segmenter():
+    from inspection.plugin.insegt.segmenter import Segmenter, Settings
+
+    rng = np.random.default_rng(0)
+
+    def halves(n, h, w, split):
+        s = rng.normal(0.0, 0.05, (n, h, w))
+        s[:, :, split:] += 1.0
+        return s
+
+    a, b = halves(3, 40, 40, 20), halves(3, 30, 50, 10)  # another size and split
+    lab = np.zeros((40, 40), np.uint8)
+    lab[18:22, 5], lab[18:22, 35] = 1, 2
+    seg = Segmenter(b, 2, settings=Settings(sigmas=(1.0,), layers=2))
+    assert not seg.segment(1).any()  # nothing annotated
+    seg.set_examples([(a[0], np.ones((40, 40), bool), lab)])
+    out = seg.segment(1)
+    assert seg.n_examples == 1 and (out[:, :8] == 1).mean() > 0.9 and (out[:, 12:] == 2).mean() > 0.9
+    # with its own annotations as well; a new number of classes drops the examples
+    own = np.zeros((30, 50), np.uint8)
+    own[5, 2] = 1
+    seg.annotate(0, own)
+    assert seg.n_examples == 1 and (seg.segment(1)[:, 12:] == 2).mean() > 0.9
+    seg.set_annotations({0: own}, n_classes=3)
+    assert seg.n_examples == 0
+    with pytest.raises(ValueError):
+        seg.set_examples([(a[0], np.ones((40, 40), bool), lab + 3)])

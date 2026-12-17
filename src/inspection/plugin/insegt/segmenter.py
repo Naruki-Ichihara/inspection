@@ -6,6 +6,9 @@ by all slices (the cross-section of a region of interest sliced along its axis) 
 learns the feature normalisation and the k-means tree from pixels sampled in the mask of a
 few evenly spaced slices. Annotating slices (:meth:`Segmenter.annotate`) builds the dictionary; any
 slice can then be segmented (:meth:`Segmenter.segment`, :meth:`Segmenter.segment_all`).
+Annotated slices of other stacks (other regions of the same volume) can add to the
+dictionary too (:meth:`Segmenter.set_examples`): they are assigned through this
+segmenter's features and tree, so their labels carry by what the pixels look like.
 
 Labels are ``uint8``: 0 is unlabelled (in an annotation) or unassigned (in a result: outside
 the mask, or no evidence for any class), ``1 ... n_classes`` the classes.
@@ -29,7 +32,7 @@ Examples
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -118,6 +121,8 @@ class Segmenter:
         self._annotations: dict[int, np.ndarray] = {}
         self._pinned: dict[int, np.ndarray] = {}  # assignments of the annotated slices
         self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self._examples: list[tuple[np.ndarray, np.ndarray]] = []  # (assignment, labels)
+        self._example_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # id: (grey, a)
 
     # --- training -----------------------------------------------------------------------
 
@@ -169,10 +174,18 @@ class Segmenter:
         return a
 
     def _assign(self, i: int) -> np.ndarray:
-        m = self.masks[i]
-        a = np.full(m.shape, -1, dtype=np.int32)
-        if self._used[i]:
-            a[m] = self.tree.assign(self.features(i)[m])
+        return self._assign_image(self.stack[i], self.masks[i]) if self._used[i] else (
+            np.full(self.masks[i].shape, -1, dtype=np.int32)
+        )
+
+    def _assign_image(self, grey: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """Leaf of every pixel of ``grey`` in ``mask``; -1 outside."""
+        a = np.full(mask.shape, -1, dtype=np.int32)
+        if mask.any():
+            f = gaussian_features(grey, self.settings.sigmas, self.settings.workers)
+            f -= self.mean
+            f /= self.std
+            a[mask] = self.tree.assign(f[mask])
         return a
 
     # --- annotation ---------------------------------------------------------------------
@@ -220,6 +233,7 @@ class Segmenter:
                 self.n_classes = n_old
                 raise
             self.dictionary = Dictionary(self.tree.n_nodes, self.settings.patch_size, n_classes)
+            self._examples = []  # their labels follow the old classes: give them again
         else:
             checked = {
                 self._index(i): self._checked(self._index(i), lab) for i, lab in annotations.items()
@@ -251,10 +265,47 @@ class Segmenter:
             if a is not None:
                 self._cache[i] = a
 
+    def set_examples(
+        self, examples: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]]
+    ) -> None:
+        """Annotated slices from elsewhere, learnt with this segmenter's own:
+        ``(grey, mask, labels)`` each ``(h, w)`` of any size (grey values as in the stack,
+        bool, uint8 in ``0 ... n_classes``). Replaces the examples given before; the dictionary is
+        rebuilt once. The assignment of an image is kept while the same array is given
+        again. Changing the number of classes (:meth:`set_annotations`) drops them.
+        """
+        checked = []
+        for grey, mask, labels in examples:
+            grey, mask, lab = np.asarray(grey), np.asarray(mask, bool), np.asarray(labels)
+            if grey.ndim != 2 or mask.shape != grey.shape or lab.shape != grey.shape:
+                raise ValueError("an example's grey values, mask and labels must be (h, w)")
+            if lab.min(initial=0) < 0 or lab.max(initial=0) > self.n_classes:
+                raise ValueError(f"labels must be in 0 ... {self.n_classes}")
+            checked.append((grey, mask, np.where(mask, lab, 0).astype(np.uint8)))
+        cache, self._example_cache = self._example_cache, {}
+        self._examples = []
+        for grey, mask, lab in checked:
+            kept = cache.get(id(grey))
+            if kept is not None and kept[0] is grey:
+                a = kept[1]
+            else:
+                a = self._assign_image(grey, mask)
+            self._example_cache[id(grey)] = (grey, a)
+            if lab.any():
+                self._examples.append((a, lab))
+        self._rebuild()
+
+    @property
+    def n_examples(self) -> int:
+        """Annotated slices from elsewhere taking part (:meth:`set_examples`)."""
+        return len(self._examples)
+
     def _rebuild(self) -> None:
         self.dictionary.clear()
         for j, lab_j in self._annotations.items():
             self.dictionary.add(self._pinned[j], lab_j)
+        for a, lab in self._examples:
+            self.dictionary.add(a, lab)
 
     # --- results ------------------------------------------------------------------------
 
@@ -272,17 +323,20 @@ class Segmenter:
     def segment_all(
         self,
         progress: Callable[[int, int], None] | None = None,
-        probability_of: int | None = None,
+        probability_of: int | Sequence[int] | None = None,
     ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """Labels of every slice, ``(n, H, W)`` uint8.
 
         ``progress(done, total)`` is called after each slice; an exception raised in it
-        stops the run. With ``probability_of`` (a class, ``1 ... n_classes``), the
-        probability of that class is returned too, as ``(n, H, W)`` uint8 scaled to
-        ``0 ... 255``: ``(labels, probability)``.
+        stops the run. With ``probability_of`` (a class ``1 ... n_classes``, or several),
+        the probability of that class (the sum over the classes) is returned too, as
+        ``(n, H, W)`` uint8 scaled to ``0 ... 255``: ``(labels, probability)``.
         """
-        if probability_of is not None and not 1 <= probability_of <= self.n_classes:
-            raise ValueError(f"probability_of must be in 1 ... {self.n_classes}")
+        if probability_of is not None:
+            which = np.atleast_1d(np.asarray(probability_of, dtype=np.int64))
+            if which.size == 0 or which.min() < 1 or which.max() > self.n_classes:
+                raise ValueError(f"probability_of must be in 1 ... {self.n_classes}")
+            which = np.unique(which) - 1
         out = np.zeros(self.stack.shape, dtype=np.uint8)
         prob = None if probability_of is None else np.zeros(self.stack.shape, np.uint8)
         n = self.n_slices
@@ -293,7 +347,8 @@ class Segmenter:
             p = self.dictionary.probabilities(a)
             out[i] = _labels(p)
             if prob is not None:
-                prob[i] = np.round(p[..., probability_of - 1] * 255.0).astype(np.uint8)
+                q = np.clip(p[..., which].sum(axis=-1), 0.0, 1.0)
+                prob[i] = np.round(q * 255.0).astype(np.uint8)
             if progress is not None:
                 progress(i + 1, n)
         return out if prob is None else (out, prob)
