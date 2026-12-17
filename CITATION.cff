@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "inspection"
+abstract: >-
+  Analysis of X-ray CT volumes of fibre-reinforced composites: fibre orientation from the
+  structure tensor, segmentation of individual fibres, tracking of unidirectional fibres
+  and finite-element meshes of their measured arrangement, with a viewer and a Python API.
+type: software
+authors:
+  - family-names: "Ichihara"
+    given-names: "Naruki"
+    affiliation: "Department of Aeronautics and Astronautics, School of Engineering, The University of Tokyo"
+version: "0.0.4"
+date-released: "2026-12-17"
+license: MIT
+repository-code: "https://github.com/Naruki-Ichihara/inspection"
+url: "https://naruki-ichihara.github.io/inspection/"
+keywords:
+  - X-ray computed tomography
+  - fibre-reinforced composites
+  - fibre orientation
+  - structure tensor
+  - image segmentation
+  - fibre tracking
+  - finite element mesh
