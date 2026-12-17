@@ -20,6 +20,8 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
+from PIL import Image
+from scipy import ndimage
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import to_rgb
 from matplotlib.patches import Circle
@@ -30,6 +32,7 @@ from inspection.plugin.insegt.segmenter import Segmenter, Settings
 
 SCENE = Path(__file__).resolve().parents[2] / "paper" / "data" / "main.inscene"
 WEB = Path(__file__).resolve().parents[2] / "docs" / "static" / "img"  # example{,-dark}.png
+WEB_WIDTH = 1600  # px
 OUTLINE = "#8C8C8C"  # the ROI outline of (f): visible on white and on a dark page
 ROI = "Box 1"
 Z = 200  # px: the cross-section of (a)-(e)
@@ -145,9 +148,14 @@ def look(pl, centre):
 
 
 def crop(img):
-    """The RGBA render cut to what is drawn (alpha > 0)."""
+    """The RGBA render cut to what is drawn (alpha > 0). The colour of the transparent
+    pixels is that of the nearest drawn one, so resampling leaves no fringe at the edges."""
     keep = np.where(img[..., 3] > 0)
-    return img[keep[0].min():keep[0].max() + 1, keep[1].min():keep[1].max() + 1]
+    img = img[keep[0].min():keep[0].max() + 1, keep[1].min():keep[1].max() + 1].copy()
+    clear = img[..., 3] == 0
+    _, (iy, ix) = ndimage.distance_transform_edt(clear, return_indices=True)
+    img[..., :3] = img[iy, ix, :3]
+    return img
 
 
 def render_paths(paths, diameter, box):
@@ -186,6 +194,17 @@ def render_mesh(grid, box):
     img = crop(pl.screenshot(transparent_background=True, return_img=True))
     pl.close()
     return img
+
+
+def web(fig, path, px=WEB_WIDTH, oversample=3) -> None:
+    """A transparent PNG ``px`` wide: drawn ``oversample`` times larger, then shrunk with
+    premultiplied alpha (Lanczos), so thin lines and the renders' edges stay smooth."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=oversample * px / (fig.get_figwidth()),
+                transparent=True)
+    img = Image.open(buf).convert("RGBa")
+    img = img.resize((px, round(img.height * px / img.width)), Image.LANCZOS)
+    img.convert("RGBA").save(path, optimize=True)
 
 
 def recolour(fig, colour) -> None:
@@ -289,11 +308,10 @@ def main() -> None:
         ax.imshow(img, interpolation="lanczos")
         ax.set_axis_off()
     save(fig, "fig_example", dpi=300)  # images and renders: 300 dpi keeps the PDF small
-    # README and docs: transparent, 1600 px wide; black text, then white for dark themes
-    dpi = 1600 / (width / 25.4)
-    fig.savefig(WEB / "example.png", dpi=dpi, transparent=True)
+    # README and docs: transparent, black text, then white for dark themes
+    web(fig, WEB / "example.png")
     recolour(fig, "white")
-    fig.savefig(WEB / "example-dark.png", dpi=dpi, transparent=True)
+    web(fig, WEB / "example-dark.png")
     print(f"{width:.0f} x {total:.0f} mm, {len(paths)} fibers, {len(centres)} centres at z {Z}")
 
 

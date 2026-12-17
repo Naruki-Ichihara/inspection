@@ -14,6 +14,16 @@
   <a href="https://github.com/Naruki-Ichihara/inspection/releases">Windows installer</a>
 </p>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/static/img/example-dark.png"/>
+  <img src="docs/static/img/example.png" alt="From a CT cross-section to a periodic FE mesh" width="100%"/>
+</picture>
+
+One region of a UD ply, step by step: (a) the CT cross-section, (b) the angle to the
+mean fiber direction, (c) the fiber probability from InSegt, (d) the tracked fiber
+centres, (e) a section of the periodic FE mesh; (f) the tracked fiber paths and (g) the
+mesh in 3D.
+
 ## Significance
 
 X-ray CT shows the real microstructure of a composite: how the fibers are misaligned,
@@ -34,16 +44,6 @@ a Python API for scripts:
 
 The settings and annotations of a run are stored with its results, so the run can be
 reopened, changed and applied again.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/static/img/example-dark.png"/>
-  <img src="docs/static/img/example.png" alt="From a CT cross-section to a periodic FE mesh" width="100%"/>
-</picture>
-
-One region of a UD ply, step by step: (a) the CT cross-section, (b) the angle to the
-mean fiber direction, (c) the fiber probability from InSegt, (d) the tracked fiber
-centres, (e) a section of the periodic FE mesh; (f) the tracked fiber paths and (g) the
-mesh in 3D.
 
 ## Features
 
