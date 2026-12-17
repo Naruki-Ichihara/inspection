@@ -191,11 +191,43 @@ def test_sizes_are_scaled_to_aim_at_a_number_of_elements():
         check_conforming(m, ((0, W), (0, H), (0, N)))
 
 
+def test_elements_are_longer_along_the_fibres_with_an_aspect():
+    c, o = lines()
+    c[:, 1:] += np.array([-5.0, 3.0])
+    kw = dict(size=2.0, fibre_size=4.0, optimize=False, periodic=True)
+    one = fibre_mesh(c, o, (N, H, W), 8.0, **kw)
+    four = fibre_mesh(c, o, (N, H, W), 8.0, aspect=4.0, order=2, **kw)
+    assert four.info["aspect"] == 4.0 and four.ele_type == "TET10"
+    assert 2.5 < one.n_elements / four.n_elements < 6.0  # about four times fewer
+
+    def extent(m):  # mean extent of the elements along z over across
+        p = m.points[m.cells[:, :4]]
+        span = p.max(axis=1) - p.min(axis=1)
+        return np.median(span[:, 2] / span[:, :2].mean(axis=1))
+
+    assert extent(four) > 2.5 * extent(one)
+    check_conforming(four, ((0, W), (0, H), (0, N)))
+    q = four.periodic
+    for axis, period in ((0, W), (1, H)):
+        s = q[q[:, 2] == axis]
+        shift = np.zeros(3)
+        shift[axis] = period
+        np.testing.assert_allclose(four.points[s[:, 0]] - shift, four.points[s[:, 1]],
+                                   atol=1e-9)
+    # the midside nodes stretched with the corners: most edges (inside) are straight
+    p = four.points[four.cells]
+    off = np.linalg.norm(p[:, 4] - 0.5 * (p[:, 0] + p[:, 1]), axis=1)
+    assert np.median(off) < 1e-9
+    with pytest.raises(ValueError, match="aspect"):
+        fibre_mesh(c, o, (N, H, W), 8.0, aspect=0.5)
+
+
 def test_periodic_mesh_matches_opposite_sides(tmp_path):
     c, o = lines()
     c[:, 1:] += np.array([-5.0, 3.0])  # the grid shifted: fibres cross the sides
     m = fibre_mesh(c, o, (N, H, W), 8.0, size=3.0, optimize=False, periodic=True)
     assert m.info["periodic"] and m.info["periodic_pairs"] == len(m.periodic) > 0
+    assert m.info["fibres_doubled"] == 0  # the grid fits across the seams
     check_conforming(m, ((0, W), (0, H), (0, N)))
     p, q = m.points, m.periodic
     for axis, period in ((0, W), (1, H)):
@@ -277,6 +309,44 @@ def test_close_fibres_are_shifted_apart_keeping_their_diameter():
         fibre_mesh(c, o, (N, H, W), 12.0, resolve="squash")
 
 
+def test_fibres_never_pass_through_a_corner():
+    from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides
+
+    r, margin = 5.0, 1.0
+    # crossing both sides at the corner (0, 0), its surface through the corner halfway
+    t = np.linspace(-1.0, 1.0, 11)[:, None]
+    corner = np.full((11, 2), 3.5) + 0.6 * t  # distance to the corner 4.1 .. 5.8
+    for periodic, box in ((False, 40.0), (True, 40.0)):
+        c = corner[None].copy()
+        out, moved = _settle_at_sides(c, np.array([r]), box, box, margin, periodic)
+        a = out[0] if not periodic else np.mod(out[0] + box / 2, box) - box / 2
+        dist = np.hypot(a[:, 0], a[:, 1])
+        assert moved == 1 and (dist <= r - margin + 1e-9).all()
+        assert (np.abs(a) <= r - margin + 1e-9).all()  # still crossing both sides
+    # crossing both sides with the corner clear outside it (beyond the band): left there
+    c = np.full((1, 11, 2), 4.2)  # distance to the corner 5.94, radius + margin 5.5
+    out, moved = _settle_at_sides(c, np.array([r]), 40.0, 40.0, 0.5)
+    assert moved == 0 and np.allclose(out, c)
+
+
+def test_fibres_are_shifted_apart_keeping_clear_of_the_sides():
+    from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides, _shift_apart, _Walls
+
+    # one fibre just clear of the side x = 0 (by the margin), one too close beside it:
+    # pushed apart freely, the first would move into the band around the side
+    a = np.column_stack([np.full(11, 20.0), np.full(11, 6.0)])
+    b = np.column_stack([np.full(11, 20.0), np.full(11, 16.3)])
+    c = np.stack([a, b])
+    radii, margin = np.array([5.0, 5.0]), 1.0
+    walls = _Walls(c, radii, 40.0, 40.0, margin)
+    moved, still = _shift_apart(c, 10.0, 1.0, walls=walls)
+    assert len(still) == 0
+    assert (moved[0, :, 1] >= 6.0 - 1e-6).all()  # still clear of the side by the margin
+    assert (np.abs(moved[1, :, 1] - moved[0, :, 1]) >= 11.0 - 1e-3).all()
+    settled, n = _settle_at_sides(moved, radii, 40.0, 40.0, margin, walls=walls)
+    assert np.abs(settled - moved).max() < 1e-6  # nothing left to settle
+
+
 def test_fibres_never_graze_a_side():
     from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides
 
@@ -300,6 +370,27 @@ def test_fibres_never_graze_a_side():
     m = np.mod(out_p[0, :, 1], 40.0)
     seam = np.minimum(m, 40.0 - m)
     assert np.abs(seam - 4.0).min() >= 0.8 - 1e-9
+
+
+def test_a_fibre_drifting_onto_a_side_is_drawn_to_it_gradually():
+    from inspection.plugin.ud_fiber_track.mesh import _settle_at_sides, _Walls
+
+    # a fibre drifting slowly across the side x = 0: settled, it approaches the side over
+    # a few sections and crosses the band around it in one step of twice the margin,
+    # never grazing it, nor moving where it is still far from the side
+    zs = np.arange(41) * 10.0
+    c = np.column_stack([np.full(41, 20.0), 12.0 - 0.025 * zs])[None]
+    r, margin = np.array([5.0]), 1.0
+    walls = _Walls(c, r, 40.0, 40.0, margin, zs=zs)
+    out, moved = _settle_at_sides(c, r, 40.0, 40.0, margin, walls=walls)
+    x = out[0, :, 1]
+    assert moved == 1
+    assert (np.abs(x - 5.0) >= margin - 1e-9).all()  # no section grazes the side
+    assert np.abs(np.diff(x)).max() <= 2 * margin + 1e-9  # the smallest step across
+    np.testing.assert_array_equal(x[:15], c[0, :15, 1])  # untouched far from the side
+    # settling again changes nothing: the zone does not creep along the fibre
+    again, _ = _settle_at_sides(out, r, 40.0, 40.0, margin, walls=walls)
+    np.testing.assert_allclose(again, out, atol=1e-9)
 
 
 def test_periodic_lines_keep_each_fibres_own_waviness():
@@ -386,6 +477,31 @@ def test_thinning_takes_the_strays_never_both_of_a_pair():
 
 
 def test_a_hopeless_jam_stops_the_mesh():
-    c, o, d = random_lines(40, 0.8, 0)
+    c, o, d = random_lines(40, 0.85, 2)  # none doubled across the sides
     with pytest.raises(ValueError, match="packed too densely"):
         fibre_mesh(c, o, (N, 60, 60), d, size=2.0, optimize=False, periodic=True)
+
+
+def grid_with(extra, side=100.0, d=8.0):
+    """(F, Z, 2) straight lines: a square grid of spacing 10 at 5, 15, ... 95, and
+    ``extra`` (row, column) added; with the sections and the shape."""
+    k = np.arange(5.0, side, 10.0)
+    pts = np.array([(y, x) for y in k for x in k] + [extra])
+    z = np.linspace(0.0, N, 5)
+    return np.repeat(pts[:, None], len(z), axis=1), z, (N, int(side), int(side)), d
+
+
+def test_a_fibre_doubled_across_a_side_is_dropped():
+    from inspection.plugin.ud_fiber_track.mesh import _doubled
+
+    # its copy (at column 2) falls within d / 2 of the grid's fibre at (45, 5)
+    c, z, shape, d = grid_with((45.0, 102.0))
+    drop = _doubled(c, z, shape, d, d + 0.8)
+    assert len(drop) == 1 and drop[0] in (40, len(c) - 1)  # one of the two, not both
+
+
+def test_fibres_only_close_across_a_side_are_kept():
+    from inspection.plugin.ud_fiber_track.mesh import _doubled
+
+    c, z, shape, d = grid_with((45.0, 100.5))  # its copy 4.5 px from (45, 5): > d / 2
+    assert len(_doubled(c, z, shape, d, d + 0.8)) == 0

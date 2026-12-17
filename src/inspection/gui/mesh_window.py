@@ -57,6 +57,11 @@ def describe_mesh(i: dict) -> str:
             f"{100 * i['min_diameter'] / i['diameter']:.0f} % of the diameter"
         )
         dropped = f"; {i['fibres_dropped']:,} left out ({why})"
+    if i.get("fibres_doubled"):
+        dropped += (
+            f"; {i['fibres_doubled']:,} of them doubled across the sides (a copy within "
+            "half a diameter of another fibre, more fibres than the interior's density)"
+        )
     if i.get("fibres_thinned"):
         dropped += (
             f"; {i['fibres_thinned']:,} of them thinned out of a jam (packed too "
@@ -78,6 +83,11 @@ def describe_mesh(i: dict) -> str:
                 f" (scaled to aim at {i['target_elements']:,}: {i['mesh_passes']} "
                 f"meshing{'s' if i['mesh_passes'] > 1 else ''})"
                 if i.get("target_elements")
+                else ""
+            )
+            + (
+                f"; {i['aspect']:g} times longer along the fibres"
+                if i.get("aspect", 1.0) != 1.0
                 else ""
             )
             + "."
@@ -185,10 +195,25 @@ class MeshWindow(SliceWindow):
             "Aim at about this many elements: the sizes above are scaled together (their "
             "ratios kept) and the mesh made again, up to four times, until within 10 %"
         )
+        self.aspect = QDoubleSpinBox()
+        self.aspect.setRange(1.0, 20.0)
+        self.aspect.setDecimals(1)
+        self.aspect.setSingleStep(0.5)
+        self.aspect.setValue(4.0)
+        self.aspect.setKeyboardTracking(False)
+        self.aspect.setToolTip(
+            "Elements this many times longer along the fibres (z) than across, so about as "
+            "many times fewer; 1: equal in all directions"
+        )
         self.sections = _auto(0.0, 1000.0, "d", "Distance between the circles each fibre is "
                               "lofted through [slices]")  # fmt: skip
         self.gap = _auto(0.0, 100.0, "0.05 d", "Least matrix width kept between fibres "
                          "[pixels]; closer fibres are shrunk there")  # fmt: skip
+        self.side_margin = _auto(0.0, 100.0, "0.1 d", "How far from grazing a side the "
+                                 "fibres are kept [pixels]: a fibre crossing a side crosses "
+                                 "it by this at every section, so it tilts by about twice "
+                                 "this over the section spacing there; smaller tilts less "
+                                 "but meshing may fail")  # fmt: skip
         self.resolve = QComboBox()
         self.resolve.addItem("Shift apart (keep the diameter)", "shift")
         self.resolve.addItem("Shrink (down to the min diameter)", "shrink")
@@ -235,7 +260,7 @@ class MeshWindow(SliceWindow):
         pf.addRow("Helmholtz r [px]", self.periodic_length)
         pf.addRow("Band [px]", self.periodic_band)
         for w in (self.diameter, self.size, self.fibre_size, self.curvature, self.target,
-                  self.sections, self.gap):
+                  self.aspect, self.sections, self.gap, self.side_margin):
             w.valueChanged.connect(self._settings_changed)
         self.order.currentIndexChanged.connect(self._settings_changed)
         self.optimize.toggled.connect(self._settings_changed)
@@ -253,8 +278,10 @@ class MeshWindow(SliceWindow):
         f.addRow("Fibre element size [px]", self.fibre_size)
         f.addRow("Around a fibre [elements]", self.curvature)
         f.addRow("Aim at [elements]", self.target)
+        f.addRow("Aspect along fibres", self.aspect)
         f.addRow("Sections every [slices]", self.sections)
         f.addRow("Least gap [px]", self.gap)
+        f.addRow("Side margin [px]", self.side_margin)
         f.addRow("Too close", self.resolve)
         f.addRow("Min diameter", self.min_diameter)
         f.addRow("Elements", self.order)
@@ -387,12 +414,13 @@ class MeshWindow(SliceWindow):
 
         if p.get("diameter") is not None:
             put(self.diameter, p["diameter"])
-        for name in ("size", "fibre_size", "sections", "gap", "periodic_length",
-                     "periodic_band"):
+        for name in ("size", "fibre_size", "sections", "gap", "side_margin",
+                     "periodic_length", "periodic_band"):
             if name in p:
                 put(getattr(self, name), p[name])
         self.curvature.setValue(int(p.get("curvature", 16)))
         self.target.setValue(int(p.get("target_elements") or 0))  # older meshes: off
+        self.aspect.setValue(float(p.get("aspect", 1.0)))  # older meshes: isotropic
         if p.get("resolve") is not None:
             self.resolve.setCurrentIndex(max(0, self.resolve.findData(p["resolve"])))
         if p.get("min_diameter_percent") is not None:
@@ -425,10 +453,12 @@ class MeshWindow(SliceWindow):
             return
         lines, shape = self.lines, self.stack.shape
         d = self.diameter.value()
-        size, fibre_size, sections, gap = (
-            self._value(w) for w in (self.size, self.fibre_size, self.sections, self.gap)
+        size, fibre_size, sections, gap, side_margin = (
+            self._value(w) for w in (self.size, self.fibre_size, self.sections, self.gap,
+                                     self.side_margin)
         )
         curvature, target = self.curvature.value(), self.target.value() or None
+        aspect = self.aspect.value()
         order, optimize = self.order.currentData(), self.optimize.isChecked()
         periodic = self.periodic.isChecked()
         min_d = d * self.min_diameter.value() / 100.0
@@ -449,7 +479,8 @@ class MeshWindow(SliceWindow):
                 spacing=spacing, origin=origin, progress=progress, periodic=periodic,
                 periodic_length=p_length, periodic_band=p_band,
                 resolve=self.resolve.currentData(), fibre_size=fibre_size,
-                curvature=curvature, target_elements=target,
+                curvature=curvature, target_elements=target, aspect=aspect,
+                side_margin=side_margin,
             )  # fmt: skip
 
         source = self.layer
@@ -459,8 +490,10 @@ class MeshWindow(SliceWindow):
             "fibre_size": fibre_size,
             "curvature": curvature,
             "target_elements": target,
+            "aspect": aspect,
             "sections": sections,
             "gap": gap,
+            "side_margin": side_margin,
             "resolve": self.resolve.currentData(),
             "min_diameter_percent": self.min_diameter.value(),
             "order": order,
