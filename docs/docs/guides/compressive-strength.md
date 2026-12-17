@@ -11,7 +11,7 @@ from inspection.plugin.composites import compressive_strength, material
 
 m = material.load("IM7/8552")
 
-# measured: the angle of each voxel to the mean fibre direction
+# measured: the angle of each voxel to the mean fiber direction
 d = fiber_direction(st)
 angles = angle_to(d.vector, mean_direction(d.vector))
 r = compressive_strength.from_angles(m, angles, mask=None)
@@ -36,7 +36,7 @@ $$
 $$
 
 with the secant shear modulus $G_\text{sec} = \tau/\gamma$ and the secant compliance
-$1/E_s$ of the softening fibre, $\sigma = (E_1 - \alpha_c\varepsilon_f)\varepsilon_f$. Each
+$1/E_s$ of the softening fiber, $\sigma = (E_1 - \alpha_c\varepsilon_f)\varepsilon_f$. Each
 curve is resampled on a common strain grid; where its strain turns back (snap-back) the
 pre-turn branch is followed up to the turn and the recovered branch beyond it. A curve
 whose strain turns back and does not recover below `Settings.max_shear_stress` raises a

@@ -9,7 +9,7 @@ sidebar_position: 3
 from inspection.segmentation import otsu_threshold, binarize
 
 t = otsu_threshold(volume)                 # mask=... to leave out the air around a specimen
-fibres = binarize(volume, t)               # bright phase: volume > t
+fibers = binarize(volume, t)               # bright phase: volume > t
 voids = binarize(volume, t, dark=True)     # dark phase:   volume < t
 ```
 
@@ -26,15 +26,15 @@ No morphological post-processing is applied.
 
 ## Splitting touching objects
 
-Touching fibre cross-sections form one connected blob after thresholding. A
+Touching fiber cross-sections form one connected blob after thresholding. A
 marker-controlled watershed splits them, slice by slice (2D):
 
 ```python
 from inspection.segmentation import split, split_stack
 
-objects = split(fibres[k], min_distance=3)            # one slice: int32 labels 1 ... n
-labels = split_stack(fibres, min_distance=3)          # (n, H, W): labels unique over slices
-labels = split_stack(fibres, min_distance=None)       # no split: connected components
+objects = split(fibers[k], min_distance=3)            # one slice: int32 labels 1 ... n
+labels = split_stack(fibers, min_distance=3)          # (n, H, W): labels unique over slices
+labels = split_stack(fibers, min_distance=None)       # no split: connected components
 ```
 
 1. The Euclidean distance $d$ of every object pixel to the background is computed.
@@ -50,13 +50,13 @@ labels = split_stack(fibres, min_distance=None)       # no split: connected comp
 splits more. The watershed is implemented here (numba); it agrees with scikit-image's
 `watershed` but for ties of equal height.
 
-From a probability map instead of a binary image (e.g. of the fibre classes of a learnt
+From a probability map instead of a binary image (e.g. of the fiber classes of a learnt
 segmentation), `split_at_peaks` gives one object per peak; see [InSegt](insegt).
 
 ## In the viewer
 
 Analysis → Segmentation → Otsu opens a window on one region, sliced normal to its axis or
-to any of z, y and x: the phase (bright fibres or
+to any of z, y and x: the phase (bright fibers or
 dark voids), the threshold (Otsu's threshold of the region, from evenly spaced slices, or
 any value) and the watershed's minimum distance, with the objects of the slice shown
 updated as they change. Unchecking **Split touching objects (watershed)** gives the

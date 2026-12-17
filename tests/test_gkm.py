@@ -8,6 +8,7 @@ import pathlib
 
 import numpy as np
 import pytest
+from scipy.integrate import simpson
 
 from inspection.plugin.composites import gkm, material, nsm
 
@@ -116,6 +117,12 @@ def test_bend_laminate(i):
     )
     _close(b.stress, R[f"lam{i}_sig"])
     np.testing.assert_allclose(b.gamma, R[f"lam{i}_g"], rtol=RTOL, atol=1e-12)
+    # moment-curvature history: from 0 up to the kink, ending at the kink state's moment
+    assert b.curvature[0] == 0.0 and b.moment[0] == 0.0
+    assert b.curvature[-1] == b.kappa
+    assert np.all(np.diff(b.curvature) > 0) and np.all(np.diff(b.moment) > 0)
+    m_kink = simpson(b.stress * (b.depth - b.neutral_axis), x=b.depth)
+    assert b.moment[-1] == pytest.approx(m_kink, rel=1e-12)
 
 
 def test_bend_arguments():
@@ -177,6 +184,8 @@ def test_nsm_rejects_laminate_seed():
         np.zeros(2),
         np.zeros(2),
         np.ones(2),
+        np.zeros(2),
+        np.zeros(2),
     )
     with pytest.raises(ValueError, match="UD"):
         nsm.solve(M, 0.01, 1.5, seed=lam)

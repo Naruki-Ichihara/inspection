@@ -73,5 +73,5 @@ G_{12} = s\,G_m, \qquad \tau_y \text{ unchanged}, \qquad K \to K/s, \qquad n \te
 \qquad s = G_{12}/G_m .
 $$
 
-$G_{12}$ and $E_2$ come from Halpin-Tsai ($\xi = 1$ and $2$ for circular fibres). Every
+$G_{12}$ and $E_2$ come from Halpin-Tsai ($\xi = 1$ and $2$ for circular fibers). Every
 constituent property must be given: `HalpinTsaiParams` has no defaults.

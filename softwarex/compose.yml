@@ -2,7 +2,7 @@ services:
   # One-shot build:            docker compose run --rm latex
   latex:
     build: .
-    image: paper-tex-softwarex:latest
+    image: paper-tex:latest
     volumes:
       - .:/work
     working_dir: /work
@@ -10,7 +10,7 @@ services:
 
   # Continuous build on save:  docker compose --profile watch up watch
   watch:
-    image: paper-tex-softwarex:latest
+    image: paper-tex:latest
     volumes:
       - .:/work
     working_dir: /work

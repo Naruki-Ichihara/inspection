@@ -25,16 +25,16 @@ A beam of thickness $h$ in pure bending (or in uniform compression), with a unif
 initial misalignment $\phi_0$. The model rests on these assumptions:
 
 1. **Plane sections.** The total axial strain is linear, $\varepsilon(\zeta) = (\zeta - \zeta_n)\,\kappa$.
-2. **Fibre rotation.** On the compressed side the fibres rotate by $\gamma(\zeta)$ on top of
+2. **Fiber rotation.** On the compressed side the fibers rotate by $\gamma(\zeta)$ on top of
    $\phi_0$ ($\psi = \phi_0 + \gamma$), which shortens the ply geometrically by
-   $\phi_0\gamma + \gamma^2/2$; the fibre-direction strain is what is left of the total.
-3. **Fibre-direction law.** $\sigma = (E_1 - \alpha_c\varepsilon_f)\,\varepsilon_f$ in
+   $\phi_0\gamma + \gamma^2/2$; the fiber-direction strain is what is left of the total.
+3. **Fiber-direction law.** $\sigma = (E_1 - \alpha_c\varepsilon_f)\,\varepsilon_f$ in
    compression and $(E_1 + \beta_t\varepsilon)\,\varepsilon$ in tension, with the
    off-axis compliance of the rotated ply
    $1/E_s + \psi^4/E_2 - 2\nu_{12}\psi^2/E_1$.
 4. **Shear law.** Ramberg-Osgood, $\tau(\gamma)$ ([Shear law](shear-law)).
 5. **Kink mode.** One sine harmonic of length $w$ along the beam. Its through-thickness
-   gradient is resisted by the out-of-plane stiffness $b = G_{23} w^2/\pi^2$, the fibre
+   gradient is resisted by the out-of-plane stiffness $b = G_{23} w^2/\pi^2$, the fiber
    bending by $X = \pi^2 V_f E_f (d_f/4)^2 / w^2$.
 
 The rotation field satisfies, at every load,
@@ -59,11 +59,11 @@ returned state is refined to $\lambda = 0$. In uniform compression the mode is f
 ($w \to \infty$).
 
 **Laminates.** In an off-axis ply at angle $\theta$ the shear barrier becomes
-$Q_{66}(\theta) + (G_t - G_{12})\cos^4\theta$, the fibre-bending term is weighted by
+$Q_{66}(\theta) + (G_t - G_{12})\cos^4\theta$, the fiber-bending term is weighted by
 $\cos^4\theta$, and the axial stress is $E_x(\theta)\,\varepsilon$. The layup is given
 from the compressed face; a node on an interface belongs to the deeper ply. `gkm.bend`
 takes exactly one of `thickness` (a UD beam) and `layup`, and reports its progress
-through `progress(done, total)`. The fibre strain at the compressed face
+through `progress(done, total)`. The fiber strain at the compressed face
 (`fiber_strain_s`) is NaN when the surface ply is not at 0°.
 
 **Numerical settings** (`gkm.Settings`): nodes through the thickness, the range and number

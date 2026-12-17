@@ -3,7 +3,7 @@ title: Elastic properties
 sidebar_position: 1
 ---
 
-# Effective elastic properties from the fibre directions
+# Effective elastic properties from the fiber directions
 
 ```python
 from inspection.orientation import anisotropy, fiber_direction
@@ -13,14 +13,14 @@ m = material.load("IM7/8552")
 d = fiber_direction(st)
 r = elastic.from_directions(m, d.vector, mask=anisotropy(d.eigenvalues) > 0.5)
 
-r.reuss.E1, r.voigt.E1          # lower and upper bound of the fibre-direction modulus
+r.reuss.E1, r.voigt.E1          # lower and upper bound of the fiber-direction modulus
 r.reuss.G12, r.voigt.G12
 r.voigt.stiffness               # 6x6, Voigt order 11, 22, 33, 23, 13, 12
 ```
 
 ## Model
 
-Each voxel is treated as a transversely isotropic UD ply whose fibre axis is the measured
+Each voxel is treated as a transversely isotropic UD ply whose fiber axis is the measured
 direction $v$. Its stiffness $C(v)$ and compliance $S(v)$ are averaged over the voxels:
 
 | Bound | Assumption | Average |
@@ -47,7 +47,7 @@ two moments are accumulated once over the voxels, so large volumes are cheap.
 
 The whole measured distribution enters (its mean, spread, azimuthal bias and tails)
 with no assumed shape. What does **not** enter is the spatial arrangement: whether the
-misaligned fibres are clustered or scattered.
+misaligned fibers are clustered or scattered.
 
 The ply constants are the initial (linear) ones: $E_1$, $E_2$, $\nu_{12}$, $\nu_{23}$ and
 $G_{12}$ from the [material data](materials). The ply must be transversely isotropic: if
@@ -57,12 +57,12 @@ the material's $G_{23}$ differs from $E_2 / (2(1+\nu_{23}))$, a `ValueError` is 
 
 | `frame` | Axis 1 | Axis 2 | Axis 3 |
 |---|---|---|---|
-| `"mean"` (default) | mean fibre direction | `y` projected normal to axis 1 | 1 x 2 |
+| `"mean"` (default) | mean fiber direction | `y` projected normal to axis 1 | 1 x 2 |
 | `"array"` | `z` | `y` | `x` |
 
 The mean frame absorbs a rigid tilt of the specimen in the scanner, so what remains is the
 effect of the spread alone, directly comparable with the ply constants. The two frames
-coincide when the fibres run along `z`. If the mean direction lies along `y`, axis 2 is
+coincide when the fibers run along `z`. If the mean direction lies along `y`, axis 2 is
 `x` projected normal to axis 1 instead. `r.frame` gives the axes in array coordinates
 `[z, y, x]` ([Coordinate system](../coordinates)).
 

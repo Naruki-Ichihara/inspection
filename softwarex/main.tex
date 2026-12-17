@@ -8,10 +8,13 @@
 \usepackage{amssymb}
 \usepackage{amsmath}
 \usepackage{graphicx}
+\usepackage{float}
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{hyperref}
+\usepackage[margin=25mm]{geometry}
 \setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5\baselineskip}
 %\usepackage{lineno}
 
 \lstset{
@@ -22,9 +25,11 @@
   columns=fullflexible,
   frame=single,
   breaklines=true,
+  showstringspaces=false,
 }
 
 \graphicspath{{figures/}}
+\newcommand{\insp}{\texttt{inspection}}
 
 \journal{SoftwareX}
 
@@ -35,20 +40,16 @@
 
 \title{An open-source toolkit for X-ray computed tomography analysis of fiber reinforced composites}
 
-\author[a]{Naruki Ichihara\corref{cor1}}
+\author{Naruki Ichihara\corref{cor1}}
 \ead{ichihara-naruki@g.ecc.u-tokyo.ac.jp}
-\author[a,b]{Sota Oshima}
-\author[c]{Kosuke Takahashi}
 
 \cortext[cor1]{Corresponding author}
 
-\address[a]{Department of Aeronautics and Astronautics, School of Engineering, The University of Tokyo, Tokyo, Japan}
-\address[b]{Division of Mechanical Systems Engineering, Tokyo University of Agriculture and Technology, Tokyo, Japan}
-\address[c]{Faculty of Engineering, Hokkaido University, Sapporo, Japan}
+\address{Department of Aeronautics and Astronautics, School of Engineering, The University of Tokyo, Tokyo, Japan}
 
 \begin{abstract}
 %% Ca. 100 words
-Abstract.
+X-ray computed tomography (CT) resolves the individual fibers of composite materials, but the analysis from the image to a model is split over separate tools. \insp{} is an open-source Python package that covers this analysis in one environment. The fiber orientation is computed by structure tensor analysis. Individual fibers are segmented from a few annotated slices and tracked through the volume. The tracked fibers are meshed into tetrahedral finite element meshes, with periodic sides if required. The compressive and bending strengths are predicted from the measured fiber misalignment. Every step is available in a graphical viewer and as a Python API, and the analysis is saved with its parameters for reproduction.
 \end{abstract}
 
 \begin{keyword}
@@ -65,12 +66,12 @@ X-ray computed tomography \sep Fiber orientation \sep Fiber tracking \sep Finite
 \section*{Current code version}
 \label{sec:code}
 
-\begin{table}[!h]
-\begin{tabular}{|l|p{5.8cm}|p{5.8cm}|}
+\begin{table}[H]
+\begin{tabular}{|l|p{0.42\textwidth}|p{0.42\textwidth}|}
 \hline
 \textbf{Nr.} & \textbf{Code metadata description} & \textbf{Please fill in this column} \\
 \hline
-C1 & Current code version & v0.0.1 \\
+C1 & Current code version & v0.0.4 \\
 \hline
 C2 & Permanent GitHub link to code/repository used for this code version & \url{https://github.com/Naruki-Ichihara/inspection} \\
 \hline
@@ -97,47 +98,149 @@ C8 & Support email for questions & ichihara-naruki@g.ecc.u-tokyo.ac.jp \\
 %% contributes to scientific discovery (cite a paper using it); how the user uses it;
 %% related work.
 
+X-ray computed tomography (CT) resolves the internal structure of fiber-reinforced composites down to individual fibers~\cite{czabajNumericalReconstructionGraphite2014,emersonIndividualFibreSegmentation2017a,srisuriyachotSynchrotronMicroCTKinkband2023,wingateInsituImagingFlexureinduced2022a}. The fiber orientation measured by CT is used to predict the compressive strength, which is limited by fiber kinking initiated at misaligned fibers~\cite{budianskyCompressiveFailureFibre1993,uedaEstimationAxialCompressive2021,uedaEstimationAxialCompressive2023,ichiharaEstimationAxialCompressive2026,mechinEstimationCompressiveStrength2025}. The arrangement of individual fibers is the input of microscale finite element (FE) models~\cite{czabajNumericalReconstructionGraphite2014,crevelingModelingAsmanufacturedFiberreinforced2021,takahashiUnidirectionalCFRPKinking2022a}. CT images are thus used both to characterize composites and to build models of them.
+
+The analysis of a CT image of a composite consists of several steps. The fiber orientation is obtained at every voxel by structure tensor analysis~\cite{jeppesenQuantifyingEffectsManufacturing2021}. Individual fibers are segmented on the cross-sections and tracked along their length~\cite{emersonIndividualFibreSegmentation2017a,sallingIndividualFibreInclination2022,sosa-reyOpenFiberSegOpensourceSegmentation2022a}. The tracked fibers are converted into a geometry and meshed for FE analysis~\cite{czabajNumericalReconstructionGraphite2014,crevelingModelingAsmanufacturedFiberreinforced2021,geuzaineGmsh3DFinite2009}. These steps have been implemented in separate tools: scripts accompanying publications, open-source libraries and commercial software. The data are passed between the tools as files, and the settings of each step are recorded by hand. An analysis from the CT image to a model is therefore laborious and difficult to reproduce.
+
+The structure of the fiber arrangement also has to be kept in the model. The fibers are wavy, they touch each other, and resin-rich regions are present. These features affect the mechanical behavior~\cite{budianskyCompressiveFailureFibre1993,bikosSimulatingRealFRP2026a}. Microscale models are often analyzed with periodic boundary conditions, which require a mesh whose fiber arrangement repeats across opposite sides~\cite{higuchiHighfidelityComputationalMicromechanics2024}. The fiber arrangement measured by CT does not repeat. A tool that turns the measured fiber paths into a periodic mesh has not been available.
+
+\insp{} is an open-source Python package that covers these steps in one environment. CT images are read, the fiber orientation is computed, and individual fibers are segmented and tracked. FE meshes of the tracked fibers are generated, with periodic sides if required. The compressive strength is predicted from the measured misalignment~\cite{ichiharaEstimationAxialCompressive2026,mechinEstimationCompressiveStrength2025}. Every step is available both in a graphical viewer and as a Python API. The settings and the annotations of each run are stored with its results, and a run can be reopened, changed and repeated.
+
+Two groups of users are addressed. Experimental researchers characterize CT images in the viewer without programming. Modelers script the same steps through the API and pass the meshes to their FE solvers. The periodic meshes have been used in microscale FE analyses of compressive failure~\cite{ichiharaXrayTomographybasedPeriodic2026}.
+
+Related open-source tools cover parts of this workflow. InSegt segments images interactively from a few annotated slices~\cite{dahlDictionaryBasedImage2015,dahlContentbasedPropagationUser2018} and has been applied to individual fibers in CT images~\cite{emersonIndividualFibreSegmentation2017a,emersonStatisticalValidationIndividual2018}. OpenFiberSeg segments individual fibers and pores in tomographic scans of additively manufactured composites~\cite{sosa-reyOpenFiberSegOpensourceSegmentation2022a}. Structure tensor analysis gives the fiber orientation but does not separate individual fibers~\cite{jeppesenQuantifyingEffectsManufacturing2021}. None of these tools generates FE meshes or predicts the strength. \insp{} connects the CT image to the orientation, the individual fibers, the FE mesh and the predicted strength.
+
 \section{Software description}
 \label{sec:description}
-%% Describe the software in enough detail to understand its impact.
 
 \subsection{Software architecture}
 \label{sec:architecture}
-%% Overview of the architecture, preferably with a figure of the components.
+
+\insp{} is organized in three layers (Fig.~\ref{fig:architecture}). The core reads CT images, selects regions of interest and computes the fiber orientation and the segmentation. It depends on NumPy, SciPy and numba only. The plugins add the interactive segmentation (\texttt{insegt}), the tracking and meshing of unidirectional fibers (\texttt{ud\_fiber\_track}) and the material and strength models (\texttt{composites}). The plugins import the core, but the core never imports the plugins. Each plugin is optional, and a plugin that is not installed removes only its own menus from the viewer. The graphical viewer and the Python API form the top layer. The viewer calls the same functions as a script, and a result obtained in the viewer equals that of the API with the same settings.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_architecture.pdf}
+\caption{Architecture of \insp{}. Arrows point from a layer to the layer it imports; the core never imports the plugins. The band at the bottom follows the data from the CT volume to the FE mesh and the compressive strength.}
+\label{fig:architecture}
+\end{figure}
+
+The CT volume is held as a NumPy array in $(z, y, x)$ order. Regions of interest (boxes, cylinders and prisms) select the part of the volume to be analyzed. Each analysis is run on a region and returns a result: orientation maps, labels of classes or objects, tracked fiber center lines or an FE mesh. Large regions are processed block by block within a memory budget.
+
+A session is saved as a scene file (\texttt{.inscene}). A scene is a zip archive of the volume, the voxel spacing, the regions and every result, together with the version of \insp{} that made it. Each result is stored as a compressed NumPy archive with its parameters and its region. The inputs that the parameters do not cover are stored as well, e.g.\ the annotated slices, the annotations and the marked fiber centers of an InSegt run. A result made from another result records the run of its source. The chain from the CT volume through the orientation, the segmentation and the tracking to the FE mesh is thus recorded in one file. A run can be reopened in the viewer, changed and applied again. A scene can also be read without \insp{}, with the Python modules \texttt{zipfile} and \texttt{numpy} (Listing~\ref{lst:scene}).
 
 \subsection{Software functionalities}
 \label{sec:functionalities}
-%% The major functionalities.
+
+\textit{Reading.} Single slices (TIFF, PNG and other image formats, DICOM) and multi-page TIFF stacks are read in their native data type. Axes can be swapped and flipped while reading. Volumes are exported in the VTK format for ParaView.
+
+\textit{Fiber orientation.} The structure tensor is computed from the image gradients and integrated over a Gaussian window of scale $\sigma$~\cite{jeppesenQuantifyingEffectsManufacturing2021}. The fiber direction is the eigenvector of the smallest eigenvalue. Maps are given of the polar and azimuthal angles, the tilts projected onto the $x$--$z$ and $y$--$z$ planes, the angle to the mean fiber direction and the anisotropy. Histograms and pole figures summarize a region.
+
+\textit{Segmentation.} The core binarizes images by the Otsu threshold and splits touching fibers by watershed. The \texttt{insegt} plugin implements dictionary-based segmentation~\cite{dahlDictionaryBasedImage2015,dahlContentbasedPropagationUser2018}. Pixels are described by Gaussian derivative features at several scales and clustered in a k-means tree. Labels drawn on a few slices are propagated through the dictionary to every slice, which gives the probability of each class at every pixel. Fiber cross-sections are taken at the peaks of the fiber probability, and touching fibers are separated in this way.
+
+\textit{Fiber tracking.} The \texttt{ud\_fiber\_track} plugin tracks continuous fibers along $z$ from their cross-sections. The position of a fiber in the next slice is predicted from the orientation result and matched to a cross-section. Broken tracks are bridged, extended and filled, and runs that deviate from the local orientation are redrawn. Each fiber is fitted by a B\'ezier curve. Points added only to connect a fiber are marked as inferred. The tracking and the mending of the fiber paths are detailed in~\cite{ichiharaXrayTomographybasedPeriodic2026}.
+
+\textit{FE meshes.} The tracked fibers are meshed with gmsh~\cite{geuzaineGmsh3DFinite2009} into conforming tetrahedral meshes of fibers and matrix. The element size is graded from the narrow gaps between fibers to the resin-rich regions. A minimum layer of matrix is kept between fibers; fibers closer than that are shifted apart or reduced in diameter. For a periodic mesh, the opposite sides of the region in $x$ and $y$ are joined. The smooth part of the fiber motion is made continuous across the sides by a Helmholtz filter solved on the periodic and on the open region, and the fibers near the sides are moved by the difference. The waviness of each fiber is kept. The correction of the fiber paths and the generation of the periodic mesh are detailed in~\cite{ichiharaXrayTomographybasedPeriodic2026}. The mesh is exported with the material, the fiber and the local fiber direction of each element.
+
+\textit{Strength models.} The \texttt{composites} plugin stores the properties of the fiber, the matrix and the ply, including a Ramberg--Osgood shear law, in YAML files. Three carbon fiber/epoxy systems are bundled, and user materials are added in the viewer. The elastic properties of a ply are obtained by homogenization. Two models predict the compressive strength from the measured misalignment. In the first model~\cite{ichiharaHighAxialCompressive2025,ichiharaEstimationAxialCompressive2026}, the fibers are grouped by their initial misalignment. The kinking stress--strain response of each group is computed from the shear law, and the responses are summed under the same strain with the weights of the measured angle distribution. The peak of the sum is the compressive strength. The second model, the gradual kinking model~\cite{ichiharaGradualKinkingModel2026}, predicts kink initiation in uniform compression and in bending of unidirectional beams and laminates. The fiber rotation is solved through the thickness at every load. Kinking initiates when the lowest eigenvalue of a one-dimensional eigenvalue problem through the thickness reaches zero, and the critical mode length is the first to become unstable. The stress, the fiber rotation and the kink mode through the thickness and the moment--curvature curve are returned.
+
+\textit{Viewer.} The main window shows three orthogonal slices and a 3D view of the volume, with the regions and the results overlaid (Fig.~\ref{fig:gui}a). The results are listed in a panel, where their display is set and their statistics are shown. The tools of the plugins are opened from the Analysis menu in their own windows (Fig.~\ref{fig:gui}b and c). Long computations run in the background with a progress bar. A Windows installer contains the viewer and each plugin as an optional component.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_gui.pdf}
+\caption{Graphical viewer. (a) Main window: slices normal to $z$, $y$ and $x$, the 3D view and the results panel. (b) InSegt window and (c) FE mesh window, opened from the Analysis menu.}
+\label{fig:gui}
+\end{figure}
 
 \subsection{Sample code snippets analysis}
 \label{sec:snippets}
-%% Optional.
 
-\begin{lstlisting}
-from inspection.io import read_volume
+Listing~\ref{lst:strength} predicts the strength from a CT stack. The orientation maps of a region are computed, and the angle to the mean fiber direction is passed to the compressive strength model. The standard deviation of the out-of-plane tilt is used as the initial misalignment of the gradual kinking model of a $[0/90]_{4\mathrm{s}}$ laminate in bending.
+
+\begin{lstlisting}[float=tbp,caption={Compressive and bending strength from the measured misalignment.},label=lst:strength]
+import numpy as np
+from inspection import io, orientation
+from inspection.roi import Box
+from inspection.plugin.composites import compressive_strength, gkm, material
+
+volume = io.read_volume("specimen.tif")                 # (z, y, x)
+roi = Box("ROI", z=(0, 400), y=(20, 100), x=(20, 100))
+o = orientation.analyze(volume, sigma=10, roi=roi, outputs=("angle", "tilt_x"))
+
+m = material.load("T800SC/DT120")
+s = compressive_strength.from_angles(m, o.maps["angle"], mask=o.mask)
+
+phi0 = float(np.nanstd(o.maps["tilt_x"]))               # deg
+plies = [(0, 0.131), (90, 0.131)] * 4                   # (angle, thickness)
+b = gkm.bend(m, phi0, layup=plies + plies[::-1])        # [0/90]4s
+# s.strength, s.stress, s.strain; b.depth, b.stress, b.curvature, b.moment
+\end{lstlisting}
+
+Listing~\ref{lst:scene} continues from a scene saved in the viewer. The fiber cross-sections found by InSegt are read from the scene with \texttt{zipfile} and \texttt{numpy}, and the fibers are tracked and meshed with periodic sides. Both listings are included as runnable scripts in the \texttt{examples} folder of the repository; without input data, they run on a synthetic volume.
+
+\begin{lstlisting}[float=tbp,caption={Tracking and a periodic FE mesh from a result stored in a scene.},label=lst:scene]
+import io, json, zipfile
+import numpy as np
+from inspection.plugin.ud_fiber_track import pipeline
 from inspection.plugin.ud_fiber_track.mesh import fibre_mesh
+
+with zipfile.ZipFile("specimen.inscene") as z:
+    scene = json.loads(z.read("scene.json"))
+    entry = next(r for r in scene["results"]
+                 if r["name"].startswith("InSegt cross-sections"))
+    result = np.load(io.BytesIO(z.read(entry["file"])))
+    objects = result["labels"]                          # (z, y, x) over the region
+    meta = json.loads(str(result["meta"]))              # parameters, region
+
+fibres = pipeline.run(objects, pipeline.Settings(diameter=10))
+mesh = fibre_mesh(fibres.centres, fibres.offsets, fibres.shape, diameter=10,
+                  min_diameter=8, spacing=scene["spacing"], periodic=True)
+mesh.save_vtu("roi.vtu")
 \end{lstlisting}
 
 \section{Illustrative examples}
 \label{sec:examples}
-%% At least one example demonstrating the major functions. Optional: one MP4 video
-%% (max. 150 MB, 640 x 480, 30 fps) as a supplementary file.
+
+A cross-ply carbon fiber/epoxy laminate imaged by synchrotron X-ray CT is used as an example~\cite{ichiharaXrayTomographybasedPeriodic2026}. A region of $80 \times 80 \times 400$ voxels was selected in a 0\textdegree{} ply, with $z$ along the fibers. A fiber spans about 10 voxels in diameter. Figure~\ref{fig:example} shows the results of each step on one cross-section. The orientation was computed with $\sigma = 10$ voxels (Fig.~\ref{fig:example}b). InSegt was trained on fiber and matrix labels drawn on 11 of the 400 slices, and the fiber probability was obtained on every slice (Fig.~\ref{fig:example}c). The fiber cross-sections were taken at the peaks of the probability and tracked along $z$ with the orientation result as the prediction (Fig.~\ref{fig:example}d and f). A periodic mesh of the tracked fibers was generated with 2.4 million tetrahedra (Fig.~\ref{fig:example}e and g). All results of Fig.~\ref{fig:example} were read from one scene file by the scripts that draw the figure.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_example.pdf}
+\caption{Analysis of a region in a 0\textdegree{} ply. (a) CT cross-section. (b) Angle to the mean fiber direction. (c) Fiber probability by InSegt. (d) Tracked fiber centers with circles of the fiber diameter. (e) Cross-section of the periodic FE mesh (fibers and matrix). (f) Tracked fiber paths colored by the angle to the mean direction of each fiber. (g) Outer surface of the periodic FE mesh.}
+\label{fig:example}
+\end{figure}
+
+The angle map of Fig.~\ref{fig:example}b was then used to predict the strength (Fig.~\ref{fig:strength}). The properties of T800SC/DT120 bundled with \insp{} were used for illustration. The angles to the mean fiber direction are distributed with a peak at about 0.5\textdegree{} (Fig.~\ref{fig:strength}a). The compressive stress--strain curve was computed from this distribution with an angle step of 0.01\textdegree{} (Fig.~\ref{fig:strength}b). The compressive strength is 1241~MPa at a strain of 1.20\%. A $[0/90]_{4\mathrm{s}}$ laminate with a ply thickness of 0.131~mm was analyzed in bending by the gradual kinking model. The initial misalignment was the standard deviation of the out-of-plane tilt, 0.35\textdegree{}, since kinking under bending occurs in the plane of the fiber and the thickness. Kinking initiates at a stress of 2106~MPa on the compressed surface. The axial stress is carried mainly by the 0\textdegree{} plies, and the neutral axis is shifted toward the tensile surface (Fig.~\ref{fig:strength}c). The moment increases almost linearly with the curvature up to kink initiation at 18.7~m$^{-1}$ (Fig.~\ref{fig:strength}d). Both predictions are obtained from the same CT region in a few lines of code (Listing~\ref{lst:strength}) or in the Composites window of the viewer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_strength.pdf}
+\caption{Strength predicted from the measured misalignment of the region in Fig.~\ref{fig:example}. (a) Distribution of the angle to the mean fiber direction. (b) Compressive stress--strain curve; the open circle marks the compressive strength. (c) Axial stress through the thickness of a $[0/90]_{4\mathrm{s}}$ laminate at kink initiation in bending; the 90\textdegree{} plies are shaded. (d) Moment--curvature curve of the laminate up to kink initiation (open circle).}
+\label{fig:strength}
+\end{figure}
 
 \section{Impact}
 \label{sec:impact}
-%% The main section: new research questions; improvement of existing ones; changes to
-%% users' daily practice; how widespread the use is; commercial use. Points 1 and 2 are
-%% best shown by citable publications.
+
+The measured misalignment is used directly in the strength models. The three-dimensional deviation angles predict the compressive strength more closely than the angles projected onto a plane~\cite{ichiharaEstimationAxialCompressive2026}. In \insp{}, the distribution of the deviation angles in any region of a CT image is obtained in the viewer and passed to the strength model in the same session. The effect of the local misalignment on the strength can thus be mapped over a specimen, region by region. The gradual kinking model adds the stacking sequence and the strain gradient to the prediction~\cite{ichiharaGradualKinkingModel2026}. The bending strength of a laminate is predicted from the misalignment measured on the same specimen.
+
+Periodic FE meshes of measured fiber arrangements were not available before. Microscale models with periodic boundary conditions have been built from idealized or artificially extended arrangements~\cite{higuchiHighfidelityComputationalMicromechanics2024}. \insp{} generates them from the tracked fiber paths of a real specimen, with the waviness and the contacts of the fibers kept. The meshes enable the compressive failure of a measured microstructure to be analyzed and compared with that of an idealized one~\cite{ichiharaXrayTomographybasedPeriodic2026}.
+
+The analysis is reproducible. The scene file records the volume, the regions, the parameters and the annotations of every step from the CT image to the mesh and the strength. A scene can be shared with co-workers and reviewers, reopened, changed and applied again. The results in a scene are plain NumPy arrays and JSON, which are read without \insp{}.
+
+The software is used without programming. Experimental researchers install the viewer on Windows with the installer and characterize CT images interactively. Modelers script the same steps through the API in their own workflows. The code is tested against reference implementations, and the documentation includes user guides and the API reference.
 
 \section{Conclusions}
 \label{sec:conclusions}
-%% Mandatory summary of the software based on the sections above.
+
+\insp{} is an open-source Python package for the analysis of X-ray CT images of fiber-reinforced composites. It covers the reading of CT images, the fiber orientation, the segmentation and tracking of individual fibers, the generation of FE meshes with periodic sides and the prediction of the compressive and bending strength from the measured misalignment. Every step is available in a graphical viewer and as a Python API. The analysis is saved in a scene file with its parameters and annotations, which makes it reproducible and shareable. \insp{} connects the CT image of a composite to its models in one environment.
 
 \section*{CRediT authorship contribution statement}
 \textbf{Naruki Ichihara:} Conceptualization, Methodology, Software, Writing -- original draft.
 
 \section*{Declaration of competing interest}
-The authors declare that they have no known competing financial interests or personal
+The author declares no known competing financial interests or personal
 relationships that could have appeared to influence the work reported in this paper.
 
 \section*{Acknowledgements}
@@ -148,7 +251,29 @@ relationships that could have appeared to influence the work reported in this pa
 
 \section*{Current executable software version}
 \label{sec:executable}
-%% Optional in the template: the executable (Windows installer) of this version,
-%% https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.0.1
+
+\begin{table}[H]
+\begin{tabular}{|l|p{0.42\textwidth}|p{0.42\textwidth}|}
+\hline
+\textbf{Nr.} & \textbf{(Executable) software metadata description} & \textbf{Please fill in this column} \\
+\hline
+S1 & Current software version & v0.0.4 \\
+\hline
+S2 & Permanent link to executables of this version & \url{https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.0.4} (\texttt{inspection-setup-0.0.4.exe}) \\
+\hline
+S3 & Legal Software License & MIT License; the bundled gmsh is distributed under the GNU GPL \\
+\hline
+S4 & Computing platforms/Operating Systems & Microsoft Windows, 64-bit \\
+\hline
+S5 & Installation requirements \& dependencies & None; Python and all dependencies are bundled. Installed per user without administrator rights. \\
+\hline
+S6 & If available, link to user manual & \url{https://naruki-ichihara.github.io/inspection/} \\
+\hline
+S7 & Support email for questions & ichihara-naruki@g.ecc.u-tokyo.ac.jp \\
+\hline
+\end{tabular}
+\caption{Software metadata (optional)}
+\label{tab:executable}
+\end{table}
 
 \end{document}

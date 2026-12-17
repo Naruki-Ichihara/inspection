@@ -37,18 +37,18 @@ ply:
 | | `E2` | MPa | transverse modulus |
 | | `nu12`, `nu23` | - | Poisson ratios |
 | | `G23` | MPa | transverse shear modulus (stiffness of the kink mode) |
-| | `Vf` | - | fibre volume fraction |
+| | `Vf` | - | fiber volume fraction |
 | | `alpha_c` | MPa | compressive softening: $\sigma = (E_1 - \alpha_c\varepsilon)\varepsilon$ |
 | | `beta_t` | MPa | tensile stiffening: $\sigma = (E_1 + \beta_t\varepsilon)\varepsilon$ |
 | `shear_law` | `G12`, `tau_y`, `K`, `n` | MPa, MPa, -, - | Ramberg-Osgood law, see [Shear law](shear-law) |
-| `fiber` | `E_f` | MPa | fibre modulus (data sheet) |
-| | `diameter` | µm or mm in the file, mm when loaded | fibre diameter |
+| `fiber` | `E_f` | MPa | fiber modulus (data sheet) |
+| | `diameter` | µm or mm in the file, mm when loaded | fiber diameter |
 | `matrix` | `E_m`, `nu_m` | MPa, - | neat resin |
 
 Values are stored **resolved**: a derived value (e.g. `E2` from Halpin-Tsai) is stored
 as a number with `provenance: derived` and a `source` saying how it was obtained.
 
-`E1`, `Vf` and `E_f` are independent: `E_f` is the data-sheet fibre modulus and `E1` the
+`E1`, `Vf` and `E_f` are independent: `E_f` is the data-sheet fiber modulus and `E1` the
 measured ply modulus, so $V_f E_f$ need not equal $E_1$.
 
 ## User materials

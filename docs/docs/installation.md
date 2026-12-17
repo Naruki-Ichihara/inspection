@@ -22,8 +22,8 @@ sidebar_position: 2
    | Viewer | Volumes, regions, orientation, Otsu segmentation, reading and writing, scenes |
    | Composites | Materials, elastic properties, compressive and bending strength |
    | InSegt | Interactive segmentation from a few annotated slices |
-   | UD fibre tracking | Continuous fibres along z, mending, reconstruction |
-   | FE mesh | Tetrahedral meshes of the tracked fibres; needs UD fibre tracking |
+   | UD fiber tracking | Continuous fibers along z, mending, reconstruction |
+   | FE mesh | Tetrahedral meshes of the tracked fibers; needs UD fiber tracking |
 
    The setup types **Viewer and every plugin**, **Viewer only** and **Choose the plugins**
    select them at once.

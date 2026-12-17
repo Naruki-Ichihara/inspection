@@ -242,9 +242,17 @@ def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None, progress=Non
     The specimen fails at the lowest load at which ANY mode is unstable; w* is the argmin
     at the crossing. A width whose base state fails to solve has reached its own limit
     point and stops the march (it is not dropped). Returns a dict, or None if no mode goes
-    unstable before the surface strain reaches ``max_eps``.
+    unstable before the surface strain reaches ``max_eps``. Its ``"kaps"`` and
+    ``"moments"`` are the curvature history of the critical width up to the kink, the
+    moment that of the axial stress about the neutral axis, per unit width, both from 0.
     """
     n = len(z)
+
+    def moments(st):
+        return np.asarray(
+            [simpson(sig * (z - zn), x=z) for zn, sig in zip(st[1], st[2], strict=True)], float
+        )
+
     base = np.full(n, 1e-6) if g0 is None else np.asarray(g0, float)
 
     def advance(kap, state):
@@ -262,9 +270,14 @@ def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None, progress=Non
             lams.append(sl_lowest(ker.alpha, ker.gt(g) + ker.fib + sig, dx, bc=ker.bc))
         return True, float(np.min(lams)), (gs, zns, sigs, np.asarray(lams, float))
 
+    history = [(0.0, np.zeros(len(kernels)))]
+
     def report(kap, st, lam):
         i = int(np.argmin(st[3]))
+        hist = [*history, (kap, moments(st))]
         return {
+            "kaps": np.asarray([k for k, _ in hist], float),
+            "moments": np.asarray([mo[i] for _, mo in hist], float),
             "eps_c": st[1][i] * kap,
             "kap": kap,
             "g": st[0][i],
@@ -289,4 +302,5 @@ def multi_w_bending_march(z, dx, kernels, kappas, max_eps, g0=None, progress=Non
         if st[1][i_min] * kap >= max_eps:
             return None
         prev = (kap, st, lam)
+        history.append((kap, moments(st)))
     return None

@@ -124,6 +124,11 @@ class BendingResult:
     """Fibre rotation through the thickness (rad)."""
     mode: np.ndarray = field(repr=False)
     """Kink mode ``A(depth)``, maximum 1."""
+    curvature: np.ndarray = field(repr=False)
+    """Curvature history from 0 up to ``kappa`` (1/mm), of the critical mode length."""
+    moment: np.ndarray = field(repr=False)
+    """Bending moment per unit width at each ``curvature`` (N mm/mm), that of the axial
+    stress about the neutral axis; positive."""
 
 
 def compress(m: Material, phi0: float, settings: Settings = Settings()) -> CompressionResult:
@@ -268,4 +273,6 @@ def bend(
         stress=np.asarray(sig, float),
         gamma=np.asarray(g, float),
         mode=np.abs(np.asarray(mode, float)),
+        curvature=np.asarray(r["kaps"], float),
+        moment=np.asarray(r["moments"], float),
     )

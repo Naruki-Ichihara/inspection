@@ -4,14 +4,30 @@ slug: /
 sidebar_position: 1
 ---
 
+import ThemedImage from '@theme/ThemedImage';
+import useBaseUrl from '@docusaurus/useBaseUrl';
+
 # inspection
 
-`inspection` analyses X-ray CT volumes of fibre-reinforced composites: it reads the
-slices, computes the fibre orientation from the structure tensor, binarises the volume and
-splits touching fibres, segments it interactively from a few annotated slices (InSegt
-plugin), tracks continuous UD fibres and turns them into finite-element meshes (UD fibre
+`inspection` analyses X-ray CT volumes of fiber-reinforced composites: it reads the
+slices, computes the fiber orientation from the structure tensor, binarises the volume and
+splits touching fibers, segments it interactively from a few annotated slices (InSegt
+plugin), tracks continuous UD fibers and turns them into finite-element meshes (UD fiber
 tracking plugin), and, in the composites plugin, predicts kink-band initiation in
 compression and bending from material data.
+
+<ThemedImage
+  alt="From a CT cross-section to a periodic FE mesh"
+  sources={{
+    light: useBaseUrl('/img/example.png'),
+    dark: useBaseUrl('/img/example-dark.png'),
+  }}
+/>
+
+*One region of a UD ply, step by step: (a) the CT cross-section, (b) the angle to the
+mean fiber direction, (c) the fiber probability from InSegt, (d) the tracked fiber
+centres, (e) a section of the periodic FE mesh; (f) the tracked fiber paths and (g) the
+mesh in 3D.*
 
 ## Installation
 
@@ -26,10 +42,10 @@ from Python, `pip install -e ".[gui]"`. See [Installation](installation).
 | `inspection.volume` | Axis swaps and flips (`AxisTransform`), applied while reading |
 | `inspection.roi` | Regions of interest (box, cylinder, prism): bounds, masks, crops, files |
 | `inspection.structure_tensor` | Structure tensor of a volume |
-| `inspection.orientation` | Fibre direction, angles, mean direction, anisotropy |
+| `inspection.orientation` | Fiber direction, angles, mean direction, anisotropy |
 | `inspection.segmentation` | Otsu threshold, binarisation, and watershed splitting of touching objects |
 | `inspection.plugin.insegt` | Interactive segmentation into named classes from a few annotated slices |
-| `inspection.plugin.ud_fiber_track` | Continuous UD fibres along z, one by one: tracked from their cross-sections, mended and fitted; reconstructed volumes and FE meshes (gmsh) |
+| `inspection.plugin.ud_fiber_track` | Continuous UD fibers along z, one by one: tracked from their cross-sections, mended and fitted; reconstructed volumes and FE meshes (gmsh) |
 | `inspection.plugin.composites` | Composites: materials, shear law, homogenisation, compressive strength, elastic properties, kinking models |
 
 The core never imports `inspection.plugin`.
@@ -37,7 +53,7 @@ The core never imports `inspection.plugin`.
 ## Conventions
 
 - **Volumes** are indexed `volume[z, y, x]` like an image stack: `x` rightwards, `y`
-  downwards, `z` the slice (the nominal fibre direction). See
+  downwards, `z` the slice (the nominal fiber direction). See
   [Coordinate system](coordinates).
 - **Angles** are in degrees.
 - **Data types** are kept: readers return the native dtype (`uint8`, `uint16`,

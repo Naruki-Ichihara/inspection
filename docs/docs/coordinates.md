@@ -18,10 +18,10 @@ the columns, $y$ down the rows and $z$ through the slices.*
 |---|---|---|---|
 | `x` | last, `volume[..., x]` | to the right | column |
 | `y` | middle, `volume[:, y, :]` | downwards | row |
-| `z` | first, `volume[z, ...]` | slice index; the nominal fibre direction | |
+| `z` | first, `volume[z, ...]` | slice index; the nominal fiber direction | |
 
 A volume is the array `volume[z, y, x]`, the way numpy and scikit-image index an image as
-`image[y, x]`. The origin is the top-left corner of the first slice. A scan whose fibres
+`image[y, x]`. The origin is the top-left corner of the first slice. A scan whose fibers
 do not run along the slices can be reoriented while it is read (`AxisTransform`, Edit →
 Axes in the viewer; see [Reading and writing](guides/io)).
 
@@ -33,7 +33,7 @@ Axes in the viewer; see [Reading and writing](guides/io)).
 | crop while reading | `crop=(y_range, x_range)`, two slices |
 | axis transform | `AxisTransform(order, flip)`, axes numbered 0 = z, 1 = y, 2 = x |
 | structure tensor | `(6, z, y, x)`, components `[zz, zy, zx, yy, yx, xx]` |
-| fibre direction `d.vector` | `(3, z, y, x)`, components `[v_z, v_y, v_x]`, also `d.z`, `d.y`, `d.x` |
+| fiber direction `d.vector` | `(3, z, y, x)`, components `[v_z, v_y, v_x]`, also `d.z`, `d.y`, `d.x` |
 | reference / mean direction | `[z, y, x]` |
 | `spacing`, `origin` of `write_vti` | `(z, y, x)` |
 
@@ -42,7 +42,7 @@ axis `i`. Use `d.x`, `d.y`, `d.z` when you want them by name.
 
 ## Angles
 
-All angles are in degrees. A fibre direction has no sign: `v` and `-v` are the same fibre,
+All angles are in degrees. A fiber direction has no sign: `v` and `-v` are the same fiber,
 stored with $v_z \ge 0$.
 
 | Angle | Definition | Range |
@@ -53,7 +53,7 @@ stored with $v_z \ge 0$.
 | tilt in y | $\operatorname{atan2}(v_y, v_z)$, seen in the $y$-$z$ plane | -90 to 90 |
 
 Because $y$ points down, a positive azimuth turns **clockwise on screen**: $\phi = 90°$
-is a fibre leaning towards the bottom of the image.
+is a fiber leaning towards the bottom of the image.
 
 ## ParaView
 
@@ -63,9 +63,9 @@ degrees about X to match.
 
 ## Frames of the composites plugin
 
-- **Elastic properties** are expressed either in the mean fibre frame (1 = mean
+- **Elastic properties** are expressed either in the mean fiber frame (1 = mean
   direction, 2 = `y` projected normal to it, 3 = 1 x 2) or in the array frame
-  (1 = `z`, 2 = `y`, 3 = `x`); the two coincide when the fibres run along `z`.
+  (1 = `z`, 2 = `y`, 3 = `x`); the two coincide when the fibers run along `z`.
 - **Kink models** (GKM, near-surface model) describe a beam, not a volume: their `depth`
   runs through the beam thickness from the compressed face and is unrelated to the `z`
   axis above.

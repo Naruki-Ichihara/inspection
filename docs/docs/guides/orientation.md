@@ -3,7 +3,7 @@ title: Orientation
 sidebar_position: 2
 ---
 
-# Fibre orientation
+# Fiber orientation
 
 Orientation is computed in two steps: the **structure tensor** of the volume, then one
 **eigen-analysis** per voxel. Every angle is derived from that single result.
@@ -33,7 +33,7 @@ $$
 
 the outer product of the intensity gradient (Sobel operator) averaged by a Gaussian window
 of standard deviation $\sigma$, the **integration scale**. A $\sigma$ comparable to the
-fibre diameter (in voxels) follows single fibres; a larger one averages over bundles.
+fiber diameter (in voxels) follows single fibers; a larger one averages over bundles.
 
 It is stored as the six upper-triangular components `[S_zz, S_zy, S_zx, S_yy, S_yx, S_xx]`,
 shape `(6, z, y, x)`, `float32`. Large volumes can be processed in slabs along `z`
@@ -42,12 +42,12 @@ is identical whatever the slab size; `workers` processes slabs in parallel. `mod
 the boundary handling at the volume faces (`"nearest"` by default); `"wrap"` needs the
 whole volume, `chunk_size=None`.
 
-## Fibre direction
+## Fiber direction
 
-The fibre runs along the direction of least intensity variation: the eigenvector of $S$
+The fiber runs along the direction of least intensity variation: the eigenvector of $S$
 with the **smallest** eigenvalue. The symmetric $3\times3$ eigenproblem is solved in closed
 form at every voxel. A direction has no sign, so it is stored with $v_z \ge 0$,
-and every angle treats $v$ and $-v$ as the same fibre.
+and every angle treats $v$ and $-v$ as the same fiber.
 
 | Quantity | Definition | Range |
 |---|---|---|
