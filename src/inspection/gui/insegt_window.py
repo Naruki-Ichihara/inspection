@@ -12,11 +12,21 @@ that touching fibres split into cross-sections.
 (:class:`~inspection.plugin.insegt.segmenter.Segmenter`); from then on every stroke spreads
 the annotations to the slice shown. "Apply to region" segments every slice of the region
 and adds the result to the Results panel.
+
+Each region and plane has one InSegt result: "Apply to region" overwrites the one made
+there before (or adds it). Results → Edit brings a result's annotations and settings back;
+nothing else changes.
+
+Annotations are kept per region and plane: choosing another region keeps those drawn so
+far (and brings them back on returning). With "Learn from the other regions" they also
+train the model of the region shown: their slices go through its features and tree, so a
+labelling drawn once serves every region of the volume.
 """
 
 from __future__ import annotations
 
 import os
+from typing import NamedTuple
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -53,13 +63,28 @@ from inspection.gui.region_window import (
 )
 from inspection.gui.results import LabelLayer, ObjectLayer
 from inspection.gui.roi_overlay import PALETTE
+from inspection.gui.runs import new_run
 from inspection.gui.state import AXES, ViewerState
 from inspection.plugin.insegt.segmenter import Segmenter, Settings
-from inspection.segmentation import split_by_probability
+from inspection.segmentation import split_at_peaks
 
 __all__ = ["AnnotationCanvas", "InSegtWindow"]
 
 _WORKERS = min(8, os.cpu_count() or 1)
+PEAK_THRESHOLD = 0.5  # default smallest fibre probability of a cross-section's peak
+BODY_THRESHOLD = 0.4  # default smallest fibre probability of its pixels
+
+
+class _Kept(NamedTuple):
+    """An annotated slice of a region not shown."""
+
+    grey: np.ndarray
+    """Its grey values, as in the volume."""
+    mask: np.ndarray
+    annotation: np.ndarray
+    """The strokes, uint8 classes."""
+    centres: list
+    """The fibres marked, ``(row, column)``."""
 
 
 class AnnotationCanvas(SliceCanvas):
@@ -78,7 +103,7 @@ class AnnotationCanvas(SliceCanvas):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.seg_item = self.add_layer()
-        self.objects_item = self.add_layer()  # cross-sections split at the centres
+        self.objects_item = self.add_layer()  # cross-sections at the probability peaks
         self.ann_item = self.add_layer()
         self.centres: list[tuple[float, float]] | None = None  # of the slice shown
         pen = QPen(QColor("#ff2020"))
@@ -281,9 +306,10 @@ class InSegtWindow(RegionWindow):
 
     ``classes`` holds ``[name, colour, fibre]`` per class. A click with a fibre class marks
     a fibre (:class:`AnnotationCanvas`); the marked centres are learnt as a hidden class,
-    label ``len(classes) + 1``, a disk of 0.2 diameter inside each fibre, whose probability
-    splits the touching fibres into cross-sections. In the segmentation it is shown as the
-    fibre class around it.
+    label ``len(classes) + 1``, a disk of 0.2 diameter inside each fibre, counted as fibre.
+    In the segmentation it is shown as the fibre class around it. The cross-sections are
+    taken from the fibre probability (the fibre classes and the centre class), one at each
+    of its peaks, not from the labels: a faint fibre the labels lose keeps its peak.
     """
 
     def __init__(self, state: ViewerState, parent: QWidget | None = None):
@@ -291,6 +317,10 @@ class InSegtWindow(RegionWindow):
         self.segmenter: Segmenter | None = None
         self._model_key = None  # (roi, axis, settings) the segmenter was built for
         self.annotations: dict[int, np.ndarray] = {}  # brush strokes per slice
+        # the annotations of the other regions (and planes) of the volume, by (name, axis):
+        # per slice its grey values, mask, strokes and marked centres
+        self.library: dict[tuple[str, int], dict[int, _Kept]] = {}
+        self._loaded: tuple[str, int] | None = None  # the region and plane shown
         self.centre_points: dict[int, list[tuple[float, float]]] = {}  # clicked fibres
         self.classes: list[list] = [["Fibre", PALETTE[0], True], ["Matrix", PALETTE[1], False]]
         self._shown: tuple[int, np.ndarray] | None = None  # slice index, its annotation
@@ -322,6 +352,17 @@ class InSegtWindow(RegionWindow):
             "typed, and a click paints a disk of twice the split distance"
         )
         self.diameter.valueChanged.connect(self._diameter_changed)
+        self.borrow = QCheckBox("Learn from the other regions")
+        self.borrow.setChecked(True)
+        self.borrow.setToolTip(
+            "Also learn from the slices annotated in other regions (and planes) of this "
+            "volume: their annotations are kept when you change the region, and train the "
+            "model of the region shown by what their pixels look like"
+        )
+        self.borrow.toggled.connect(self._relearn)
+        self.forget_button = QPushButton("Forget them")
+        self.forget_button.setToolTip("Drop the annotations kept from the other regions")
+        self.forget_button.clicked.connect(self.forget_other_regions)
         self.build_button = QPushButton("Build model")
         self.build_button.clicked.connect(self.build)
         self.model_info = QLabel()
@@ -333,6 +374,10 @@ class InSegtWindow(RegionWindow):
         mf.addRow("Plane", self.plane)
         mf.addRow("Fibre diameter [px]", self.diameter)
         mf.addRow("Feature σ", self.sigmas)
+        borrow_row = QHBoxLayout()
+        borrow_row.addWidget(self.borrow, 1)
+        borrow_row.addWidget(self.forget_button)
+        mf.addRow(borrow_row)
         mf.addRow("Tree branching", self.branching)
         mf.addRow("Tree layers", self.layers)
         mf.addRow("Patch size", self.patch)
@@ -361,6 +406,7 @@ class InSegtWindow(RegionWindow):
         delete.clicked.connect(self.delete_class)
         self.delete_class_button = delete
         self.brush = self._spin(1, 100, 3, "Brush radius [pixels]")
+        self.brush.setKeyboardTracking(True)  # cheap: a typed radius applies at once
         self.brush.valueChanged.connect(lambda r: setattr(self.canvas, "radius", r))
         self.brush.valueChanged.connect(lambda _: self._show_tool())
         self.tool = QLabel()
@@ -389,30 +435,33 @@ class InSegtWindow(RegionWindow):
         hint.setStyleSheet("color: gray")
         cv.addWidget(hint)
 
-        # cross-sections split at the centres
+        # cross-sections at the peaks of the fibre probability
         self.z_average = self._spin(
-            0, 50, 2, "Average the centre probability over this many slices on each side"
+            0, 50, 2, "Average the fibre probability over this many slices on each side"
         )
-        self.centre_threshold = QDoubleSpinBox()
-        self.centre_threshold.setRange(0.01, 0.99)
-        self.centre_threshold.setDecimals(2)
-        self.centre_threshold.setSingleStep(0.05)
-        self.centre_threshold.setValue(0.3)
-        self.centre_threshold.setToolTip("Smallest centre probability of a marker")
+        self.peak_threshold = self._probability_spin(
+            PEAK_THRESHOLD, "Smallest fibre probability of a peak: one cross-section each"
+        )
+        self.body_threshold = self._probability_spin(
+            BODY_THRESHOLD,
+            "Smallest fibre probability of a pixel of a cross-section (at most the peak's)",
+        )
         self.split_distance = self._spin(
-            1, 500, 3, "Smallest distance between two centres [pixels]; about a fibre radius"
+            1, 500, 3, "Smallest distance between two peaks [pixels]; about a fibre radius"
         )
         self.preview_objects = QCheckBox("Preview cross-sections")
         self.preview_objects.setToolTip(
-            "Show the slice split at its centres (without the averaging over slices)"
+            "Show the slice's cross-sections (without the averaging over slices)"
         )
-        self.centre_threshold.valueChanged.connect(self._update_segmentation)
+        self.peak_threshold.valueChanged.connect(self._thresholds_changed)
+        self.body_threshold.valueChanged.connect(self._thresholds_changed)
         self.split_distance.valueChanged.connect(self._fibre_size_changed)
         self.preview_objects.toggled.connect(self._update_segmentation)
-        self.split_box = QGroupBox("Cross-sections (split at the marked centres)")
+        self.split_box = QGroupBox("Cross-sections (at the peaks of the fibre probability)")
         sf = QFormLayout(self.split_box)
         sf.addRow("Average over ± [slices]", self.z_average)
-        sf.addRow("Centre threshold", self.centre_threshold)
+        sf.addRow("Peak threshold", self.peak_threshold)
+        sf.addRow("Body threshold", self.body_threshold)
         sf.addRow("Min distance [px]", self.split_distance)
         sf.addRow(self.preview_objects)
 
@@ -452,9 +501,80 @@ class InSegtWindow(RegionWindow):
     # --- region ---------------------------------------------------------------------------
 
     def _region_reset(self) -> None:
+        self._keep_shown_region()
         self.segmenter, self._model_key = None, None
         self.annotations = {}
         self.centre_points = {}
+
+    def _region_loaded(self) -> None:
+        """Bring back the annotations kept for this region and plane."""
+        self._loaded = None if self.stack is None else (self.roi.name, self.axis)
+        kept = self.library.pop(self._loaded, None) if self._loaded else None
+        fits = kept is not None and all(
+            k < self.stack.shape[0] and item.annotation.shape == self.stack.shape[1:]
+            for k, item in kept.items()
+        )
+        if kept and not fits:  # the region was changed: its old slices still teach
+            name, axis = self._loaded
+            self.library[(f"{name} (before it changed)", axis)] = kept
+            return
+        for k, item in (kept or {}).items():
+            self.annotations[k] = item.annotation.copy()
+            if item.centres:
+                self.centre_points[k] = list(item.centres)
+
+    def _keep_shown_region(self) -> None:
+        """Put the annotations of the region shown into the library (before leaving it)."""
+        if self._loaded is None or self.stack is None:
+            return
+        kept = {
+            k: _Kept(
+                np.array(self.stack[k]), np.array(self.slice_mask(k)), a.copy(),
+                list(self.centre_points.get(k, [])),
+            )
+            for k, a in self.annotations.items()
+        }  # fmt: skip
+        if kept:
+            self.library[self._loaded] = kept
+        else:
+            self.library.pop(self._loaded, None)
+        self._loaded = None
+
+    def reset(self) -> None:
+        """Forget the region, the work on it and the other regions' (the volume changed)."""
+        self._loaded = None
+        self.library = {}
+        super().reset()
+
+    def forget_other_regions(self) -> None:
+        """Drop the annotations kept from the other regions."""
+        self.library = {}
+        self._relearn()
+        self._enable()
+
+    def borrowed(self) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """The other regions' annotated slices the model learns from too, ``(grey, mask,
+        training labels)``; none unless "Learn from the other regions" is ticked."""
+        if not self.borrow.isChecked():
+            return []
+        return [
+            (item.grey, item.mask, self._training_labels(item.annotation, item.centres, item.mask))
+            for slices in self.library.values()
+            for item in slices.values()
+        ]
+
+    def _borrowed_slices(self) -> int:
+        return sum(len(v) for v in self.library.values()) if self.borrow.isChecked() else 0
+
+    def _learn(self, n_classes: bool = False) -> None:
+        """Give the model every annotation: of this region and, borrowed, of the others."""
+        if self.segmenter is None:
+            return
+        if n_classes:
+            self.segmenter.set_annotations(self.training(), n_classes=self.n_labels)
+        else:
+            self.segmenter.set_annotations(self.training())
+        self.segmenter.set_examples(self.borrowed())
 
     # --- model --------------------------------------------------------------------------
 
@@ -491,6 +611,14 @@ class InSegtWindow(RegionWindow):
             n = int((~self.segmenter.tree.split).sum())
             text = f"Ready: {n} dictionary leaves."
             self.model_info.setText(text + (" Settings changed: build again." if stale else ""))
+        others = self._borrowed_slices()
+        if others:
+            names = sorted({name for name, _ in self.library})
+            self.model_info.setText(
+                self.model_info.text()
+                + f" Also learns from {others} slice{'s' if others > 1 else ''} annotated in "
+                + ", ".join(names) + "."
+            )
 
     def _enable(self) -> None:
         self._show_model_text()
@@ -499,8 +627,11 @@ class InSegtWindow(RegionWindow):
         self.canvas.editable = not running and self.stack is not None
         self.build_button.setEnabled(not running and self.stack is not None)
         self.apply_button.setEnabled(
-            not running and self.segmenter is not None and bool(self.annotated())
+            not running
+            and self.segmenter is not None
+            and bool(self.annotated() or self._borrowed_slices())
         )
+        self.forget_button.setEnabled(not running and bool(self.library))
         self.delete_class_button.setEnabled(len(self.classes) > 1)
 
     def build(self) -> None:
@@ -520,7 +651,7 @@ class InSegtWindow(RegionWindow):
 
         def done(segmenter):
             self.segmenter, self._model_key = segmenter, key
-            segmenter.set_annotations(self.training(), n_classes=self.n_labels)
+            self._learn(n_classes=True)
             self._update_segmentation()
             self._show_model()
 
@@ -589,6 +720,29 @@ class InSegtWindow(RegionWindow):
             self.tool.setText(brush[0].upper() + brush[1:])
             c.viewport().unsetCursor()
 
+    @staticmethod
+    def _probability_spin(value: float, tip: str) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(0.01, 0.99)
+        spin.setDecimals(2)
+        spin.setSingleStep(0.05)
+        spin.setValue(value)
+        spin.setToolTip(tip)
+        return spin
+
+    def _thresholds_changed(self) -> None:
+        """Keep the body threshold at most the peak's, then preview."""
+        if self.body_threshold.value() > self.peak_threshold.value():
+            self.body_threshold.blockSignals(True)
+            self.body_threshold.setValue(self.peak_threshold.value())
+            self.body_threshold.blockSignals(False)
+        self._update_segmentation()
+
+    def probability_labels(self) -> list[int]:
+        """The labels whose probability is the fibres': the classes ticked 'Fibre' and
+        the hidden centre class (a marked centre is fibre too)."""
+        return [*self.fibre_labels(), self.centre_label]
+
     def fibre_diameter(self) -> float:
         """The diameter a click paints: the fibre diameter, else twice the split distance."""
         d = self.diameter.value()
@@ -654,7 +808,9 @@ class InSegtWindow(RegionWindow):
         i = self.class_list.indexOfTopLevelItem(self.class_list.currentItem())
         label = i + 1
         name = self.classes[i][0]
-        used = any((a == label).any() for a in self.annotations.values())
+        used = any((a == label).any() for a in self.annotations.values()) or any(
+            (item.annotation == label).any() for v in self.library.values() for item in v.values()
+        )
         if used and (
             QMessageBox.question(self, "InSegt", f"Erase the strokes of {name} and delete it?")
             != QMessageBox.StandardButton.Yes
@@ -666,12 +822,20 @@ class InSegtWindow(RegionWindow):
             a[a > label] -= 1
             if not a.any():
                 del self.annotations[k]
+        for key, slices in list(self.library.items()):
+            for k, item in list(slices.items()):
+                a = item.annotation
+                a[a == label] = 0
+                a[a > label] -= 1
+                if not a.any():
+                    del slices[k]
+            if not slices:
+                del self.library[key]
         self._drop_stray_centres()
         self._classes_changed(select=i)
 
     def _classes_changed(self, select: int | None = None) -> None:
-        if self.segmenter is not None:
-            self.segmenter.set_annotations(self.training(), n_classes=self.n_labels)
+        self._learn(n_classes=True)
         self._sync_classes(select)
         self._show_slice()
 
@@ -703,11 +867,15 @@ class InSegtWindow(RegionWindow):
         """The labels slice ``k`` is learnt from: its annotation, with a disk of the hidden
         centre class (0.2 diameter) at each marked fibre, inside the fibre."""
         labels = self.annotations.get(k)
-        labels = np.zeros(self.stack.shape[1:], np.uint8) if labels is None else labels.copy()
-        points = self.centre_points.get(k)
+        labels = np.zeros(self.stack.shape[1:], np.uint8) if labels is None else labels
+        return self._training_labels(labels, self.centre_points.get(k), self.slice_mask(k))
+
+    def _training_labels(self, annotation, points, mask) -> np.ndarray:
+        """``annotation`` with a disk of the hidden centre class at each of ``points``."""
+        labels = annotation.copy()
         if not points:
             return labels
-        fibre = np.isin(labels, self.fibre_labels()) & self.slice_mask(k)
+        fibre = np.isin(labels, self.fibre_labels()) & mask
         h, w = labels.shape
         rad = max(1.0, 0.2 * self.fibre_diameter())
         for r, c in points:
@@ -724,9 +892,11 @@ class InSegtWindow(RegionWindow):
         return {k: self.training_labels(k) for k in self.annotated()}
 
     def _relearn(self) -> None:
-        if getattr(self, "segmenter", None) is not None and any(self.centre_points.values()):
-            self.segmenter.set_annotations(self.training())
+        if getattr(self, "segmenter", None) is not None:
+            self._learn()
             self._update_segmentation()
+        if hasattr(self, "model_info"):
+            self._enable()
 
     def shown_labels(self, labels: np.ndarray) -> np.ndarray:
         """``labels`` with the hidden centre class given to the nearest fibre class (in
@@ -794,21 +964,23 @@ class InSegtWindow(RegionWindow):
             labels = (np.argmax(prob, axis=-1) + 1).astype(np.uint8)
             labels[prob.max(axis=-1) <= 0] = 0
             self.shown_labels(labels)
-            marked = any(self.centre_points.values())
-            if self.preview_objects.isChecked() and self.fibre_labels() and marked:
+            if self.preview_objects.isChecked() and self.fibre_labels():
+                fibre = prob[..., [k - 1 for k in self.probability_labels()]].sum(axis=-1)
                 self.canvas.set_segmentation(None)
-                self.canvas.set_objects(self.split_slice(labels, prob[..., self.centre_label - 1]))
+                self.canvas.set_objects(self.split_slice(fibre))
             else:
                 self.canvas.set_objects(None)
                 self.canvas.set_segmentation(labels)
         finally:
             QApplication.restoreOverrideCursor()
 
-    def split_slice(self, labels: np.ndarray, centre_prob: np.ndarray) -> np.ndarray:
-        """Cross-sections of one slice: the fibre classes split at the centres."""
-        body = np.isin(labels, self.fibre_labels())
-        return split_by_probability(
-            body, centre_prob, self.split_distance.value(), self.centre_threshold.value()
+    def split_slice(self, fibre_prob: np.ndarray) -> np.ndarray:
+        """Cross-sections of one slice: one at each peak of the fibre probability."""
+        return split_at_peaks(
+            np.clip(fibre_prob, 0.0, 1.0),
+            self.split_distance.value(),
+            self.peak_threshold.value(),
+            self.body_threshold.value(),
         )
 
     def _stroke_finished(self) -> None:
@@ -848,17 +1020,72 @@ class InSegtWindow(RegionWindow):
     def run_inputs(self) -> dict[str, np.ndarray]:
         """The annotations, kept with the results so the run can be edited: the annotated
         slices (indices in the region's slices), their annotations ``(m, H, W)`` uint8 and
-        the marked fibre centres ``(p, 3)`` (slice, row, column)."""
+        the marked fibre centres ``(p, 3)`` (slice, row, column). With the other regions'
+        annotations learnt too, those as well (``borrowed_*``: per slice its region and
+        plane, slice index, and grey values, mask and strokes padded to one size; centres
+        ``(q, 3)`` (example, row, column))."""
         ks = self.annotated()
         h, w = self.stack.shape[1:]
         centres = [(k, r, c) for k in ks for r, c in self.centre_points.get(k, [])]
-        return {
+        out = {
             "slices": np.array(ks, np.int32),
             "annotations": np.array([self.annotations[k] for k in ks], np.uint8).reshape(
                 len(ks), h, w
             ),
             "centres": np.array(centres, np.float64).reshape(-1, 3),
         }
+        items = [
+            (key, k, item)
+            for key, slices in (self.library.items() if self.borrow.isChecked() else [])
+            for k, item in slices.items()
+        ]
+        if items:
+            hh = max(item.grey.shape[0] for *_, item in items)
+            ww = max(item.grey.shape[1] for *_, item in items)
+            grey = np.zeros((len(items), hh, ww), items[0][2].grey.dtype)
+            mask = np.zeros((len(items), hh, ww), bool)
+            ann = np.zeros((len(items), hh, ww), np.uint8)
+            for j, (_, _, item) in enumerate(items):
+                gh, gw = item.grey.shape
+                grey[j, :gh, :gw], mask[j, :gh, :gw], ann[j, :gh, :gw] = (
+                    item.grey, item.mask, item.annotation,
+                )  # fmt: skip
+            out.update({
+                "borrowed_regions": np.array([key[0] for key, _, _ in items], np.str_),
+                "borrowed_axes": np.array([key[1] for key, _, _ in items], np.int32),
+                "borrowed_slices": np.array([k for _, k, _ in items], np.int32),
+                "borrowed_shapes": np.array([item.grey.shape for *_, item in items], np.int32),
+                "borrowed_grey": grey,
+                "borrowed_masks": mask,
+                "borrowed_annotations": ann,
+                "borrowed_centres": np.array(
+                    [(j, r, c) for j, (*_, item) in enumerate(items) for r, c in item.centres],
+                    np.float64,
+                ).reshape(-1, 3),
+            })  # fmt: skip
+        return out
+
+    def _restore_borrowed(self, inputs) -> None:
+        """The other regions' annotations a run learnt from, back into the library."""
+        self.library = {}
+        if "borrowed_grey" not in inputs:
+            return
+        centres: dict[int, list] = {}
+        for j, r, c in inputs["borrowed_centres"]:
+            centres.setdefault(int(j), []).append((float(r), float(c)))
+        for j, (name, axis, k, (gh, gw)) in enumerate(zip(
+            inputs["borrowed_regions"], inputs["borrowed_axes"], inputs["borrowed_slices"],
+            inputs["borrowed_shapes"], strict=True,
+        )):  # fmt: skip
+            key = (str(name), int(axis))
+            if key == self._loaded:
+                continue
+            self.library.setdefault(key, {})[int(k)] = _Kept(
+                np.array(inputs["borrowed_grey"][j, :gh, :gw]),
+                np.array(inputs["borrowed_masks"][j, :gh, :gw], bool),
+                np.array(inputs["borrowed_annotations"][j, :gh, :gw], np.uint8),
+                centres.get(j, []),
+            )
 
     def _restore_run(self, layer) -> str:
         note = self._select_run_region(layer)
@@ -883,8 +1110,10 @@ class InSegtWindow(RegionWindow):
         ):
             if p.get(key) is not None:
                 spin.setValue(int(p[key]))
-        if p.get("centre_threshold") is not None:
-            self.centre_threshold.setValue(float(p["centre_threshold"]))
+        # a run before the peaks (split at the marked centres, "centre_threshold") keeps
+        # the defaults here
+        self.peak_threshold.setValue(float(p.get("peak_threshold", PEAK_THRESHOLD)))
+        self.body_threshold.setValue(float(p.get("body_threshold", BODY_THRESHOLD)))
         inputs = getattr(layer, "inputs", None)
         if self.stack is None:
             return note
@@ -892,6 +1121,9 @@ class InSegtWindow(RegionWindow):
             return (note + " " if note else "") + "Its annotations were not kept: draw again."
         if note:
             return note + " Its annotations are not restored."
+        self._restore_borrowed(inputs)
+        self.borrow.setChecked(True)
+        self.annotations, self.centre_points = {}, {}  # the run's, not those kept here
         for k, a in zip(inputs["slices"], inputs["annotations"], strict=True):
             self.annotations[int(k)] = np.array(a, np.uint8)
         for k, r, c in inputs["centres"]:
@@ -900,17 +1132,44 @@ class InSegtWindow(RegionWindow):
             self.slider.setValue(self.annotated()[0])
         self._show_slice()
         self._enable()
-        if self.annotated():
+        if self.annotated() or self._borrowed_slices():
             self.build()
         return ""
+
+    # --- runs: one per region and plane, overwritten -----------------------------------
+
+    def edit(self, layer) -> str:
+        """Results → Edit: bring the run of ``layer`` back (its annotations and settings).
+        There is no editing mode: applying overwrites the result of the region and plane
+        shown, whichever it is (:meth:`_tags`)."""
+        self.stop_editing()
+        return self._restore_run(layer)
+
+    def _tags(self, tool: str) -> dict:
+        """The run of the InSegt result already made on this region and plane, so the new
+        one overwrites it; else a new run."""
+        name, plane = self.roi.name, AXES[self.axis]
+        run = next(
+            (
+                r.params["run"]
+                for r in self.state.results
+                if r.params.get("tool") == tool
+                and r.region == name
+                and r.params.get("axis", "z") == plane
+                and r.params.get("run") is not None
+            ),
+            None,
+        )
+        return {"tool": tool, "run": run or new_run()}
 
     # --- apply --------------------------------------------------------------------------
 
     def apply(self) -> None:
         """Segment every slice of the region (in a thread), then emit ``resultReady``: the
-        classes, and with marked fibres the cross-sections split at their centres."""
+        classes, and with a class ticked 'Fibre' the cross-sections, one at each peak of
+        the fibre probability."""
         seg, roi, axis = self.segmenter, self.roi, self.axis
-        if seg is None or not self.annotated():
+        if seg is None or not (self.annotated() or self._borrowed_slices()):
             return
         shape = self.state.shape
         classes = [list(c) for c in self.classes]
@@ -920,7 +1179,16 @@ class InSegtWindow(RegionWindow):
         params = {
             "axis": AXES[axis],
             "annotated": [start + i for i in self.annotated()],
-            "fibres_marked": sum(len(p) for p in self.centre_points.values()),
+            "fibres_marked": sum(len(p) for p in self.centre_points.values())
+            + sum(
+                len(item.centres)
+                for v in (self.library.values() if self.borrow.isChecked() else [])
+                for item in v.values()
+            ),
+            "learnt_from_regions": sorted({n for n, _ in self.library})
+            if self._borrowed_slices()
+            else [],
+            "borrowed_slices": self._borrowed_slices(),
             "sigmas": list(s.sigmas),
             "branching": s.branching,
             "layers": s.layers,
@@ -931,16 +1199,17 @@ class InSegtWindow(RegionWindow):
             "fibre": [bool(f) for *_, f in classes],
             "diameter": self.diameter.value(),
             "z_average": self.z_average.value(),
-            "centre_threshold": self.centre_threshold.value(),
+            "peak_threshold": self.peak_threshold.value(),
+            "body_threshold": self.body_threshold.value(),
             "min_distance": self.split_distance.value(),
         }
         color = self._region_color()
-        marked = params["fibres_marked"] > 0
-        fibres = self.fibre_labels() if marked else []
+        fibres = self.fibre_labels()
         tags = {**self._tags("insegt"), "parts": 2 if fibres else 1}
         inputs = self.run_inputs()
-        centre = self.centre_label
-        z_avg, threshold = self.z_average.value(), self.centre_threshold.value()
+        which = self.probability_labels()
+        z_avg = self.z_average.value()
+        peak, body = self.peak_threshold.value(), self.body_threshold.value()
         distance = self.split_distance.value()
         shown = self.shown_labels
 
@@ -949,14 +1218,14 @@ class InSegtWindow(RegionWindow):
                 labels = shown(seg.segment_all(progress=progress))
                 return np.ascontiguousarray(np.moveaxis(labels, 0, axis)), None
             n = seg.n_slices
-            labels, prob = seg.segment_all(lambda d, _: progress(d, 2 * n), centre)
+            labels, prob = seg.segment_all(lambda d, _: progress(d, 2 * n), which)
             shown(labels)
             objects = np.zeros(labels.shape, np.int32)
             offset = 0
             for k in range(n):
                 k0, k1 = max(0, k - z_avg), min(n, k + z_avg + 1)
                 p = prob[k0:k1].mean(axis=0, dtype=np.float32) / 255.0
-                lab = split_by_probability(np.isin(labels[k], fibres), p, distance, threshold)
+                lab = split_at_peaks(p, distance, peak, body)
                 objects[k] = np.where(lab > 0, lab + offset, 0)
                 offset += int(lab.max())
                 progress(n + k + 1, 2 * n)
@@ -981,11 +1250,11 @@ class InSegtWindow(RegionWindow):
             self.resultReady.emit(layer)
             if objects is None:
                 return
-            body = " and ".join(names[k - 1] for k in fibres)
+            names_ = " and ".join(names[k - 1] for k in fibres)
             summary = (
-                f"InSegt, 2D in slices along {AXES[axis]}: {body} split at the maxima of the "
-                f"probability of the marked centres (averaged over ±{z_avg} slices, "
-                f"threshold {threshold:g}, min distance {distance} px)"
+                f"InSegt, 2D in slices along {AXES[axis]}: {names_} at the peaks of their "
+                f"probability (averaged over ±{z_avg} slices, peak {peak:g}, body {body:g}, "
+                f"min distance {distance} px)"
             )
             self.resultReady.emit(
                 ObjectLayer(

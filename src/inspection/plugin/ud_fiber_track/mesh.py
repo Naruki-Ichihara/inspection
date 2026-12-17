@@ -37,6 +37,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +52,8 @@ _COUPLING_STALL = 3  # ... or this many rounds have not improved the match by 10
 _SEPARATE_CHECK = 100  # pushing apart stops if this many pushes cut the shortfall < 1 %
 _THIN_STEP = 0.01  # a jam is thinned by this fraction of the fibres a round (at least one)
 _THIN_MAX = 0.05  # ... and by at most this fraction in all
+_DOUBLED = 0.5  # periodic: a fibre whose copy across a side comes closer than this
+# fraction of the diameter to another fibre (the copy's centre inside it) may be doubled
 
 # gmsh's 10-node tetrahedron to VTK's (and meshio's, FEAX's): the last two edge nodes swap
 _TET10_FROM_GMSH = [0, 1, 2, 3, 4, 5, 6, 7, 9, 8]
@@ -249,6 +252,65 @@ def _thinning(pairs: np.ndarray, stray: np.ndarray, count: int) -> np.ndarray:
     return np.array(out, int)
 
 
+def _across_sides(c: np.ndarray, diameter: float, reach: float,
+                  box) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Per line, over the sections: the summed overlap ``reach - distance`` with the lines
+    closer than ``reach`` across a side of the periodic ``box`` (through a copy), and the
+    least such distance (inf if none)."""
+    period = np.asarray(box, float)
+    score = np.zeros(c.shape[0])
+    least = np.full(c.shape[0], np.inf)
+    for j in range(c.shape[1]):
+        tree = cKDTree(np.mod(c[:, j], period) % period, boxsize=period)
+        pairs = tree.query_pairs(reach, output_type="ndarray")
+        if pairs.size == 0:
+            continue
+        delta = c[pairs[:, 0], j] - c[pairs[:, 1], j]
+        wrap = np.round(delta / period)
+        across = np.any(wrap != 0, axis=1)
+        if not across.any():
+            continue
+        pairs = pairs[across]
+        dist = np.hypot(*(delta[across] - period * wrap[across]).T)
+        over = np.maximum(reach - dist, 0.0)
+        for k in (0, 1):
+            np.add.at(score, pairs[:, k], over)
+            np.minimum.at(least, pairs[:, k], dist)
+    return score, least
+
+
+def _doubled(c: np.ndarray, z: np.ndarray, shape: tuple[int, int, int], diameter: float,
+             reach: float) -> np.ndarray:  # fmt: skip
+    """Periodic: the lines to drop as doubled across the sides, before moving apart.
+
+    A fibre near a side and one near the opposite side may be the same fibre seen twice,
+    or two that cannot both fit across the seam: its copy lands on the other. The count
+    the cell should hold is the number density of the fibres in its interior (centres at
+    least a diameter from the sides, over the sections within the stack) times its area.
+    While there are more lines than that, of those whose copy comes closer than
+    ``_DOUBLED`` diameters to another line, the one overlapping most across the sides
+    (summed over the sections, up to ``reach``) is dropped.
+    """
+    n, h, w = shape
+    inner = (z >= 0) & (z <= n)
+    p = c[:, inner]
+    band = diameter
+    if h <= 2 * band or w <= 2 * band or not inner.any():
+        return np.zeros(0, int)
+    inside = ((p[..., 0] >= band) & (p[..., 0] <= h - band)
+              & (p[..., 1] >= band) & (p[..., 1] <= w - band))  # fmt: skip
+    density = inside.sum(axis=0).mean() / ((h - 2 * band) * (w - 2 * band))
+    target = int(round(density * h * w))
+    keep = np.arange(c.shape[0])
+    while len(keep) > target:
+        score, least = _across_sides(p[keep], diameter, reach, (float(h), float(w)))
+        score[least >= _DOUBLED * diameter] = -1.0
+        if score.max() < 0:
+            break
+        keep = np.delete(keep, int(np.argmax(score)))
+    return np.setdiff1d(np.arange(c.shape[0]), keep)
+
+
 def _drop_conflicts(c: np.ndarray, z: np.ndarray, diameter: float, gap: float,
                     min_diameter: float, box=None) -> np.ndarray:  # fmt: skip
     """The lines kept: until no fibre must shrink below ``min_diameter``, in each conflict
@@ -321,7 +383,7 @@ def _pair_directions(c: np.ndarray, reach: float, period):
 
 
 def _separate(pos: np.ndarray, target: float, period, step: float, max_iter: int,
-              directions: dict):  # fmt: skip
+              directions: dict, project=None):  # fmt: skip
     """Move the points ``(F, 2)`` of one section apart until every two are ``target``
     apart: each round, every pair closer than that moves apart along its direction (from
     ``directions``, else the line joining them) until their separation along it is
@@ -330,8 +392,9 @@ def _separate(pos: np.ndarray, target: float, period, step: float, max_iter: int
 
     It stops early when the pairs are jammed: when ``_SEPARATE_CHECK`` rounds have cut
     their total shortfall by less than 1 % (the points too dense to all be ``target``
-    apart; what is left is dropped later). Returns the points and whether they are all
-    apart."""
+    apart; what is left is dropped later). ``project(pos)``, if given, moves the points
+    to where they must stay (:meth:`_Walls.project`) after each round. Returns the points
+    and whether they are all apart."""
     pos = pos.copy()
     keys, known = directions
     n = len(pos)
@@ -367,12 +430,14 @@ def _separate(pos: np.ndarray, target: float, period, step: float, max_iter: int
         np.add.at(move, pairs[:, 0], size)
         np.add.at(move, pairs[:, 1], -size)
         pos += 0.5 * move
+        if project is not None:
+            pos = project(pos)
     return pos, False
 
 
 def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
                  step: float = 1.0, max_iter: int = 2000, smooth: float = 1.0,
-                 tick=None):  # fmt: skip
+                 tick=None, walls: _Walls | None = None):  # fmt: skip
     """Move fibres apart, keeping their diameter, until every two are at least
     ``diameter + gap`` apart in every section and halfway between sections.
 
@@ -393,6 +458,10 @@ def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
     separated (``sweep`` 1: as measured, 2: after smoothing; ``round`` of matching the
     sections to the points between them).
 
+    ``walls`` (:class:`_Walls`), if given, are kept to while separating: the fibres
+    crossing a side keep crossing it, the others clear of it, so moving them off the
+    sides afterwards does not bring them back together.
+
     Returns the moved centres and the fibres still too close (none if all resolved).
     """
     from scipy.ndimage import gaussian_filter1d
@@ -400,7 +469,6 @@ def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
     target = (diameter + gap) * (1 + 1e-4)
     period = None if box is None else np.asarray(box, float)
     directions = _pair_directions(c, 1.5 * target, period)
-
     def separate_all(pos, sweep):
         # the sections and the points halfway between them (the loft passes near both)
         mid = 0.5 * (pos[:, 1:] + pos[:, :-1])
@@ -411,8 +479,9 @@ def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
             for j in range(both.shape[1]):
                 if tick is not None:
                     tick(sweep, rnd + 1, j, both.shape[1])
+                project = None if walls is None else partial(walls.project, col=j)
                 both[:, j], _ = _separate(both[:, j], target, period, step, max_iter,
-                                          directions)  # fmt: skip
+                                          directions, project)  # fmt: skip
             # the sections take the moves of the midpoints around them
             fix = both[:, 1::2] - 0.5 * (both[:, 2::2] + both[:, :-2:2])
             worst = np.abs(fix).max()
@@ -438,54 +507,183 @@ def _shift_apart(c: np.ndarray, diameter: float, gap: float, box=None,
     return moved, np.asarray(still, int)
 
 
+class _Walls:
+    """Where each fibre must stay with respect to the sides and the corners of the region
+    (see :func:`_settle_at_sides`): for each fibre and side it comes near, decided once
+    whether it crosses that side or stays clear of it. :meth:`project` then moves the
+    centres of one section (or of a point between sections) to where the decisions hold,
+    so separating the fibres from each other (:func:`_shift_apart`) can keep to them."""
+
+    def __init__(self, c: np.ndarray, radii: np.ndarray, width: float, height: float,
+                 margin: float, periodic: bool = False,
+                 zs: np.ndarray | None = None):  # fmt: skip
+        self.radii, self.margin, self.periodic = np.asarray(radii, float), margin, periodic
+        self.width, self.height = width, height
+        r = self.radii[:, None]
+        # per side: (axis, k, decision, zone, bound). decision per fibre: 1 crossing,
+        # 0 clear, -1 never near it. zone (F, Z): the sections near the side, decided
+        # once here with the decision, so settling never spreads along a fibre. bound
+        # (F, Z): for a crossing fibre, the farthest from the side each section outside
+        # its zone may be: just clear of the band around the side (radius + margin) next
+        # to the zone, more by ``margin`` per section spacing further away, so a fibre
+        # drifting onto a side is drawn to it over a few sections and crosses the band in
+        # one step of twice the margin (no section grazes it), not in one jump from
+        # wherever it was (``zs``: the sections' z; without it, no such approach)
+        self.sides = []
+        z = None if zs is None else np.asarray(zs, float)
+        step = None if z is None or len(z) < 2 else float(np.median(np.diff(z)))
+        for axis, size in ((1, width), (0, height)):  # columns: x sides; rows: y sides
+            for k, signed in enumerate(self._signed(c[..., axis], size)):
+                dist = np.abs(signed)
+                near = dist < r + 2 * margin
+                mean = np.where(near, dist, 0.0).sum(1) / np.maximum(near.sum(1), 1)
+                decision = np.where(near.any(axis=1), (mean < self.radii).astype(int), -1)
+                zone = near & (decision[:, None] >= 0)
+                bound = np.full(zone.shape, np.inf)
+                if step is not None and z.shape[0] == zone.shape[1]:
+                    for f in np.flatnonzero((decision == 1) & zone.any(axis=1)):
+                        gap = np.abs(z[:, None] - z[None, zone[f]]).min(axis=1)
+                        bound[f] = self.radii[f] + margin + margin * np.maximum(
+                            gap - step, 0.0) / step
+                self.sides.append((axis, k, decision, zone, bound))
+
+    def take(self, index) -> "_Walls":
+        """The walls of the fibres ``index`` only (as the centres are subset)."""
+        out = object.__new__(_Walls)
+        out.__dict__.update(self.__dict__)
+        out.radii = self.radii[index]
+        out.sides = [(a, k, d[index], zn[index], b[index]) for a, k, d, zn, b in self.sides]
+        return out
+
+    def _signed(self, v, size):
+        if self.periodic:
+            # one seam: the signed distance of the centre from it, in (-size/2, size/2]
+            return [np.mod(v + size / 2, size) - size / 2]
+        return [v, size - v]  # distances to the two sides (negative: outside)
+
+    def _at(self, zone, bound, shape, col):
+        """The zone and bound of the centres ``shape`` given: all sections ``(F, Z, 2)``,
+        or column ``col`` of the sections and the points halfway between them (as
+        :func:`_shift_apart` separates them); else ``None`` (decided by distance)."""
+        if len(shape) == 3 and shape[1] == zone.shape[1]:
+            return zone, bound, np.ones(zone.shape, bool)
+        if len(shape) == 2 and col is not None:
+            a, b = col // 2, (col + 1) // 2
+            za, zb = zone[:, a], zone[:, b]
+            # halfway between a section in the zone and one outside, the surface crosses
+            # the band: left free there
+            return za & zb, 0.5 * (bound[:, a] + bound[:, b]), za == zb
+        return None
+
+    def project(self, pos: np.ndarray, col: int | None = None) -> np.ndarray:
+        """The centres ``(F, 2)`` ``(row, column)`` (or ``(F, Z, 2)``) moved to keep the
+        decisions, by the margin. ``col``: for ``(F, 2)``, which section (even) or point
+        halfway between sections (odd) they are, in the order of :func:`_shift_apart`."""
+        out = np.array(pos, float)
+        r = self.radii.reshape((-1,) + (1,) * (out.ndim - 2))
+        m = self.margin
+        for _ in range(4):
+            before = out.copy()
+            for axis, k, decision, zone, bound in self.sides:
+                size = self.width if axis == 1 else self.height
+                signed = self._signed(out[..., axis], size)[k]
+                dist = np.abs(signed)
+                dec = decision.reshape(r.shape)
+                at = self._at(zone, bound, out.shape, col)
+                if at is None:  # where: decided by distance, as the decision was
+                    inside, limit, held = dist < r + 2 * m, np.inf, True
+                else:
+                    inside, limit, held = at
+                # crossing: across by the margin in its zone; outside it, out of the band
+                # around the side and within the bound (drawn towards the side). Clear:
+                # clear by the margin everywhere
+                band = (dist > r - m) & (dist < r + m)
+                cross = np.where(inside, np.minimum(dist, r - m),
+                                 np.minimum(np.where(band, r + m, dist), limit))
+                want = np.where(dec == 1, cross, np.maximum(dist, r + m))
+                want = np.where((dec >= 0) & held, want, dist)
+                # away from the side (or seam) on the side of it the centre is on; the
+                # distance to the far side x (or y) = size grows as the centre goes down
+                side = np.where(signed >= 0, 1.0, -1.0) * (-1.0 if k == 1 else 1.0)
+                out[..., axis] += side * (want - dist)
+            if self.periodic:
+                corners = [(0.0, 0.0)]  # the nearest corner of the lattice of seams
+            else:
+                corners = [(0.0, 0.0), (0.0, self.width), (self.height, 0.0),
+                           (self.height, self.width)]  # fmt: skip
+            for cy, cx in corners:
+                vec = out - np.array([cy, cx])
+                if self.periodic:
+                    vec[..., 0] = np.mod(vec[..., 0] + self.height / 2, self.height) - (
+                        self.height / 2)
+                    vec[..., 1] = np.mod(vec[..., 1] + self.width / 2, self.width) - (
+                        self.width / 2)
+                dist = np.hypot(vec[..., 0], vec[..., 1])
+                # crossing both sides of a corner, the surface must not pass near the
+                # corner (the edge along z): within the band around it, the corner is
+                # brought inside by the margin (moving the centre towards it, which keeps
+                # it crossing both); outside the band it is left where it is, so the
+                # fibre moves by twice the margin at most, as at a side
+                both = (np.abs(vec[..., 0]) < r) & (np.abs(vec[..., 1]) < r)
+                near = both & (dist > r - m) & (dist < r + m)
+                change = np.where(near, (r - m) - dist, 0.0)
+                out += change[..., None] * vec / np.maximum(dist, 1e-12)[..., None]
+            if np.abs(out - before).max() < 1e-9:
+                break
+        return out
+
+
+def _smooth_moves(c, base, kept, radii, zs, smooth, d, gap, clearance, min_diameter, box2,
+                  width, height, periodic, report, passes: int = 3,
+                  walls: _Walls | None = None):  # fmt: skip
+    """Smooth the moves ``c - base`` along z (Gaussian of ``smooth`` slices), then
+    separate the fibres again and settle them at the sides (keeping each fibre crossing
+    a side or clear of it as it is), ``passes`` times; any fibres still too close at the
+    end are dropped. Returns the centres, the indices of the lines kept and the radii."""
+    from scipy.ndimage import gaussian_filter1d
+
+    # the sections are evenly spaced but for the ones beyond the ends and any added
+    sigma = smooth / float(np.median(np.diff(zs)))
+    if walls is None:
+        walls = _Walls(c, radii, width, height, 0.1 * d, periodic, zs)
+    for k in range(passes):
+        report(0, 0, f"Smoothing the moves along the fibres: pass {k + 1} of {passes}")
+        c = walls.project(base + gaussian_filter1d(c - base, sigma, axis=1, mode="nearest"))
+        c, _ = _shift_apart(c, d, clearance, box2, smooth=0.0, walls=walls)
+    c = walls.project(c)
+    again = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
+    c, kept = c[again], kept[again]
+    radii, _, _ = _radii(c, d, gap, box2)
+    return c, kept, radii
+
+
 def _settle_at_sides(c: np.ndarray, radii: np.ndarray, width: float, height: float,
-                     margin: float, periodic: bool = False) -> tuple[np.ndarray, int]:  # fmt: skip
-    """Keep every fibre clear of tangency with the sides along its whole length.
+                     margin: float, periodic: bool = False,
+                     walls: _Walls | None = None) -> tuple[np.ndarray, int]:  # fmt: skip
+    """Keep every fibre clear of tangency with the sides and the corners along its whole
+    length.
 
     OpenCASCADE cannot cut reliably a surface that grazes a plane, and a fibre drifting
-    across a side grazes it somewhere. So for each fibre and side it comes within
-    ``radius + margin`` of, it is decided once whether it crosses that side (if its centre
-    is on average less than a radius from it there) or not, and the sections where it
-    is less than ``margin`` from that are moved: a crossing fibre to cross by at least
-    ``margin``, the others to stay clear by ``margin``. For a periodic region the seams
-    count (a fibre and its copies move alike). ``c``: ``(F, Z, 2)`` ``(row, column)``.
+    across a side grazes it somewhere, from within the region or from without (its centre
+    outside, a sliver of it inside). So for each fibre and side it comes within
+    ``radius + 2 margin`` of, it is decided once whether it crosses that side (if its
+    centre is on average less than a radius from it there) or not, and the sections where
+    it is less than ``margin`` from that are moved: a crossing fibre to cross by at least
+    ``margin``, the others to stay clear by ``margin``. Then the corners (the edges along
+    z where two sides meet): a fibre whose surface passes through a corner leaves slivers
+    there that differ from corner to corner, so where a fibre crosses both sides of a
+    corner and the corner is less than ``margin`` from its surface, it is drawn straight
+    towards the corner until the corner is ``margin`` within it (it then still crosses
+    both); a corner farther outside is left there. For a periodic region the seams count (a fibre and
+    its copies move alike). ``c``: ``(F, Z, 2)`` ``(row, column)``; ``walls``: the
+    decisions made already (:class:`_Walls`), else made here.
 
     Returns the centres and the number of fibres moved.
     """
-    out = c.copy()
-    moved = np.zeros(len(c), bool)
-    for axis, size in ((1, width), (0, height)):  # columns against x sides, rows y sides
-        v = out[..., axis]  # a view: changes go to out
-        if periodic:
-            # one seam: the signed distance of the centre from it, in (-size/2, size/2]
-            sides = [np.mod(v + size / 2, size) - size / 2]
-        else:
-            sides = [v, size - v]  # distances to the two sides (negative: outside)
-        for k, signed in enumerate(sides):
-            dist = np.abs(signed) if periodic else signed
-            for f in range(len(c)):
-                r = radii[f]
-                near = dist[f] < r + 2 * margin
-                if not near.any():
-                    continue
-                crossing = dist[f, near].mean() < r
-                target = r - margin if crossing else r + margin
-                want = dist[f].copy()
-                if crossing:
-                    want[near] = np.minimum(dist[f, near], target)
-                else:
-                    want[near] = np.maximum(dist[f, near], target)
-                change = want - dist[f]  # only where near
-                if np.abs(change).max() < 1e-9:
-                    continue
-                moved[f] = True
-                if periodic:  # away from the seam on the side the centre is on
-                    side = np.where(signed[f] >= 0, 1.0, -1.0)
-                    v[f] += side * change
-                elif k == 0:  # away from the side x (or y) = 0: larger
-                    v[f] += change
-                else:
-                    v[f] -= change
+    if walls is None:
+        walls = _Walls(c, radii, width, height, margin, periodic)
+    out = walls.project(c)
+    moved = np.abs(out - c).max(axis=(1, 2)) > 1e-9
     return out, int(moved.sum())
 
 
@@ -514,6 +712,9 @@ def fibre_mesh(
     fibre_size: float | None = None,
     curvature: int = 16,
     target_elements: int | None = None,
+    aspect: float = 1.0,
+    smooth: float | None = None,
+    side_margin: float | None = None,
 ) -> FeMesh:
     """A conforming tetrahedral mesh of the fibres and the matrix of a stack (gmsh).
 
@@ -542,9 +743,28 @@ def fibre_mesh(
         kept; at least 6 elements around a circumference), first from an estimate, then
         the mesh made again, a few times, until its number of elements is within 10 % of
         this (or the passes run out). None: mesh once with the sizes given.
+    aspect
+        Elements this many times longer along the fibres (z) than across: the sizes above
+        are across; along z they are ``aspect`` times longer, so the elements number
+        about ``aspect`` times fewer. The region is meshed squeezed along z by
+        ``aspect`` and stretched back, so the qualities reported are those of the
+        squeezed elements (as if they were not meant to be long). 1: isotropic.
     sections
         Distance between the circles a fibre is lofted through [slices]; default
         ``diameter``.
+    smooth
+        With ``resolve="shift"``: the moves of the fibres (apart from each other and off
+        the sides) are smoothed along z, Gaussian of this standard deviation [slices],
+        and the fibres separated and settled again, a few times, so the trajectories
+        bend gently where they were moved. Default ``diameter``; 0: not smoothed.
+    side_margin
+        How far from grazing a side of the region the fibres are kept [voxels]: a fibre
+        clear of a side stays at least this beyond touching it, and a fibre crossing a
+        side crosses it by at least this at every section, so it passes the band of twice
+        this around the side in one section step (tilted there by about twice this over
+        the section spacing). Smaller: less tilt where a fibre crosses a side, but the
+        surfaces cut more nearly tangent to the side, which OpenCASCADE and gmsh may fail
+        on. Default ``0.1 diameter``.
     gap
         Least matrix width kept between fibres [voxels]; default ``0.05 diameter``.
     min_diameter
@@ -570,7 +790,10 @@ def fibre_mesh(
     periodic
         Enforce periodicity across the sides: the trajectories are made continuous across
         them (:func:`~.periodic.periodic_lines`, with ``periodic_length`` and
-        ``periodic_band``), distances are periodic, a fibre crossing a side also enters
+        ``periodic_band``), fibres doubled across the sides are dropped (more fibres than
+        the interior's number density gives the cell, a copy within half a diameter of
+        another fibre: :func:`_doubled`, counted in ``info["fibres_doubled"]``), distances
+        are periodic, a fibre crossing a side also enters
         through the opposite one, and the mesh is periodic: the nodes of opposite sides
         match by translation (:attr:`FeMesh.periodic`). The top and bottom are not.
     resolve
@@ -604,10 +827,19 @@ def fibre_mesh(
     curvature = int(curvature)
     if curvature < 3:
         raise ValueError(f"curvature must be at least 3 elements, got {curvature}")
+    aspect = float(aspect)
+    if not 1.0 <= aspect <= 20.0:
+        raise ValueError(f"aspect must be in [1, 20], got {aspect}")
     if target_elements is not None and target_elements < 1000:
         raise ValueError(f"target_elements must be at least 1000, got {target_elements}")
     sections = d if sections is None else float(sections)
+    smooth = d if smooth is None else float(smooth)
+    if smooth < 0:
+        raise ValueError(f"smooth must be >= 0, got {smooth}")
     gap = 0.05 * d if gap is None else float(gap)
+    side_margin = 0.1 * d if side_margin is None else float(side_margin)
+    if not 0 < side_margin < d / 2:
+        raise ValueError(f"side_margin must be in (0, diameter / 2), got {side_margin}")
     min_diameter = 0.8 * d if min_diameter is None else float(min_diameter)
     if not 0 < min_diameter <= d:
         raise ValueError(f"min_diameter must be in (0, diameter], got {min_diameter}")
@@ -617,7 +849,8 @@ def fibre_mesh(
     oz, oy, ox = (float(v) for v in origin)
     scale = 1.0  # of the sizes given, for target_elements
     if target_elements is not None:  # a first guess, so the gaps fit the sizes meshed
-        scale = _size_scale(len(offsets) - 1, shape, d, size, fibre_size, target_elements)
+        scale = _size_scale(len(offsets) - 1, shape, d, size, fibre_size,
+                            target_elements * aspect)
     timing = {}
     t0 = time.perf_counter()
 
@@ -636,8 +869,9 @@ def fibre_mesh(
     centres = np.asarray(centres, np.float64)
     offsets = np.asarray(offsets, np.int64)
     n_lines = len(offsets) - 1
-    alive = np.arange(n_lines)  # the lines not thinned out of a jam
+    alive = np.arange(n_lines)  # the lines not thinned out of a jam (nor doubled)
     thin_max = max(1, int(_THIN_MAX * n_lines))
+    doubled = 0  # periodic: lines dropped as doubled across the sides (:func:`_doubled`)
     for refinement in range(5):
         report(0, 0, f"Placing the fibres at {len(zs)} sections")
         c = _lines_at(centres, offsets, zs)[alive]
@@ -646,6 +880,16 @@ def fibre_mesh(
 
             report(0, 0, "Making the trajectories periodic across the sides")
             c, periodic_info = periodic_lines(c, zs, shape, d, periodic_length, periodic_band)
+            if refinement == 0:  # doubled across the sides: dropped once, made periodic again
+                drop = _doubled(c, zs, shape, d, d + max(gap, 0.4 * scale * size))
+                if len(drop):
+                    alive = np.delete(alive, drop)
+                    doubled = len(drop)
+                    report(0, 0, f"Dropping {doubled} fibres doubled across the sides")
+                    c = _lines_at(centres, offsets, zs)[alive]
+                    c, periodic_info = periodic_lines(c, zs, shape, d, periodic_length,
+                                                      periodic_band)  # fmt: skip
+            periodic_info["fibres_doubled"] = doubled
         if resolve != "shift":
             break
         before = c
@@ -664,7 +908,7 @@ def fibre_mesh(
             if len(jam) == 0:
                 break
             # packed too densely to leave the clearance between all: thin the jam out
-            thinned = n_lines - len(alive)
+            thinned = n_lines - len(alive) - doubled
             room = thin_max - thinned
             if room <= 0:
                 raise ValueError(
@@ -695,33 +939,43 @@ def fibre_mesh(
             "shift_max": float(moved.max()) if len(moved) else 0.0,
             "shift_mean": float(moved[shifted].mean()) if shifted.any() else 0.0,
             "sections_added": int(len(zs) - len(base_zs)),
-            "fibres_thinned": int(n_lines - len(alive)),
+            "fibres_thinned": int(n_lines - len(alive) - doubled),
         }
         min_diameter = d * (1 - 1e-6)  # keep the diameter: drop what is still too close
     report(0, 0, "Dropping the fibres still too close")
     kept = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
     if len(kept) == 0:
         raise ValueError("no fibre left to mesh")
-    c, kept = c[kept], alive[kept]  # kept: indices of the lines given
+    c, local, kept = c[kept], kept, alive[kept]  # kept: indices of the lines given
     radii, _, _ = _radii(c, d, gap, box2)
     # settling a fibre off a side may bring it too close to another: shift them apart
-    # again (when shifting) and settle again, a few times, before dropping any
+    # again (when shifting), keeping to the sides as settled (each fibre crossing a side
+    # or clear of it, decided once), and settle again, a few times, before dropping any.
+    # The last round settles and drops: shifting after it could bring back grazing
     settled = 0
-    for rnd in range(6):
+    rounds = 6
+    walls = _Walls(c, radii, float(w), float(h), side_margin, periodic, zs)
+    for rnd in range(rounds):
         report(0, 0, f"Keeping the fibres clear of the sides: round {rnd + 1}")
-        c, moved_now = _settle_at_sides(c, radii, float(w), float(h), 0.1 * d, periodic)
+        c, moved_now = _settle_at_sides(c, radii, float(w), float(h), side_margin, periodic,
+                                        walls)  # fmt: skip
         settled = max(settled, moved_now)
         again = _drop_conflicts(c, zs, d, gap, min_diameter, box2)
-        if len(again) == len(c) or resolve != "shift":
+        if len(again) == len(c) or resolve != "shift" or rnd == rounds - 1:
             break
 
         def tick(sweep, r, j, total, rnd=rnd):
             report(j, total, f"Moving fibres apart off the sides: round {rnd + 1}, sweep "
                              f"{sweep}, round {r}, section {j + 1} of {total}")  # fmt: skip
 
-        c, _ = _shift_apart(c, d, clearance, box2, tick=tick)
-    c, kept = c[again], kept[again]
+        c, _ = _shift_apart(c, d, clearance, box2, tick=tick, walls=walls)
+    c, local, kept = c[again], local[again], kept[again]
     radii, _, _ = _radii(c, d, gap, box2)
+    if resolve == "shift" and smooth > 0 and len(zs) > 2:
+        c, kept, radii = _smooth_moves(c, before[local], kept, radii, zs, smooth, d, gap,
+                                       clearance, min_diameter, box2, float(w), float(h),
+                                       periodic, report,
+                                       walls=walls.take(again))  # fmt: skip
 
     gmsh.initialize(interruptible=False)
     try:
@@ -730,7 +984,10 @@ def fibre_mesh(
             gmsh.option.setNumber("General.NumThreads", threads)
         gmsh.model.add("ud_fibres")
         occ = gmsh.model.occ
-        box = occ.addBox(ox * sx, oy * sy, oz * sz, w * sx, h * sy, n * sz)
+        # meshed squeezed along z by the aspect, stretched back after: elements long
+        # along the fibres
+        gz = sz / aspect
+        box = occ.addBox(ox * sx, oy * sy, oz * gz, w * sx, h * sy, n * gz)
         solids, solid_fibre = [], []
         shifts = [(0.0, 0.0)]
         if periodic:  # copies of the fibres crossing a side, entering through the other
@@ -758,7 +1015,7 @@ def fibre_mesh(
             wires = []
             for j, zz in enumerate(zs):
                 circle = occ.addCircle(
-                    (c[f, j, 1] + ox) * sx, (c[f, j, 0] + oy) * sy, (zz + oz) * sz, rs[j] * sx
+                    (c[f, j, 1] + ox) * sx, (c[f, j, 0] + oy) * sy, (zz + oz) * gz, rs[j] * sx
                 )
                 wires.append(occ.addCurveLoop([circle]))
             base = occ.addThruSections(wires, makeSolid=True, makeRuled=False)[0][1]
@@ -794,7 +1051,8 @@ def fibre_mesh(
         # box (gmsh's Structured field): fine at the surfaces and across thin gaps of
         # matrix, growing into the matrix and into the fibres' cores
         report(0, 0, "Grading the element sizes")
-        grid = _SizeGrid(c, zs, radii, shape, d, periodic, size, fibre_size, curvature)
+        grid = _SizeGrid(c, zs, radii, shape, d, periodic, size, fibre_size, curvature,
+                         aspect)
         fields = gmsh.model.mesh.field
         for key in ("MeshSizeExtendFromBoundary", "MeshSizeFromPoints",
                     "MeshSizeFromCurvature"):  # fmt: skip
@@ -803,7 +1061,7 @@ def fibre_mesh(
 
         def generate(scale: float) -> int:
             path = os.path.join(workdir, f"sizes_{len(counts)}.bin")
-            lo, hi = grid.write(path, scale, (ox * sx, oy * sy, oz * sz), (sx, sy, sz))
+            lo, hi = grid.write(path, scale, (ox * sx, oy * sy, oz * gz), (sx, sy, gz))
             fs = fields.add("Structured")
             fields.setString(fs, "FileName", path)
             fields.setNumber(fs, "TextFormat", 0)
@@ -821,7 +1079,9 @@ def fibre_mesh(
                 for tag in map(int, re.findall(r"surface (\d+)", str(exc))):
                     up, _ = gmsh.model.getAdjacencies(2, tag)
                     owners = sorted({int(kept[fibre_of[v]]) for v in up if v in fibre_of})
-                    bb = [round(v, 1) for v in gmsh.model.getBoundingBox(2, tag)]
+                    bb = np.array(gmsh.model.getBoundingBox(2, tag))
+                    bb[[2, 5]] *= aspect  # as stretched back
+                    bb = [round(float(v), 1) for v in bb]
                     where.append(f"surface {tag}: fibres {owners or 'none (a side)'}, box {bb}")
                 raise RuntimeError(f"{exc} [{'; '.join(where)}]") from exc
             return int(sum(len(gmsh.model.mesh.getElementsByType(4, t)[0])
@@ -865,7 +1125,8 @@ def fibre_mesh(
         tags, coords, _ = gmsh.model.mesh.getNodes()
         index = np.full(int(tags.max()) + 1, -1, np.int64)
         index[tags] = np.arange(len(tags))
-        points = coords.reshape(-1, 3)
+        points = coords.reshape(-1, 3).copy()
+        points[:, 2] *= aspect  # stretched back: z = (slice + oz) * sz
         etype = 4 if order == 1 else 11  # gmsh: 4-node and 10-node tetrahedra
         k = 4 if order == 1 else 10
         cells, owner, quality = [], [], []
@@ -900,6 +1161,14 @@ def fibre_mesh(
         pair_array = np.unique(np.vstack(pairs), axis=0) if pairs else np.zeros((0, 3), int)
         pair_array[:, :2] = renumber[pair_array[:, :2]]
         pair_array = pair_array[(pair_array[:, :2] >= 0).all(axis=1)].astype(np.int32)
+        # each slave node exactly its master translated: gmsh copies the corners to
+        # rounding, but places the midside nodes of a quadratic mesh on each side's own
+        # surfaces, which OpenCASCADE approximated apart by up to a few micrometres
+        period = (w * sx, h * sy)
+        for axis in (0, 1):
+            sel = pair_array[pair_array[:, 2] == axis]
+            points[sel[:, 1]] = points[sel[:, 0]]
+            points[sel[:, 1], axis] -= period[axis]
     if order == 2:
         cells = cells[:, _TET10_FROM_GMSH]
     local = np.concatenate(owner)
@@ -946,7 +1215,10 @@ def fibre_mesh(
         "target_elements": target_elements,
         "mesh_passes": len(counts),
         "mesh_counts": counts,
+        "aspect": aspect,
         "sections": sections,
+        "smooth": smooth,
+        "side_margin": side_margin,
         "gap": gap,
         "optimize": bool(optimize),
         "spacing": [sz, sy, sx],
@@ -977,9 +1249,10 @@ class _SizeGrid:
     :data:`_GAP_ELEMENTS`-th of the gap to the nearest two fibres. Scaled as a whole, for
     a number of elements; the circumference keeps at least 6 elements."""
 
-    def __init__(self, c, zs, radii, shape, d, periodic, size, fibre_size, curvature):
+    def __init__(self, c, zs, radii, shape, d, periodic, size, fibre_size, curvature,
+                 aspect=1.0):
         n, h, w = shape
-        self.d, self.size, self.fibre_size = d, size, fibre_size
+        self.d, self.size, self.fibre_size, self.aspect = d, size, fibre_size, aspect
         self.surface = min(size, np.pi * d / curvature)
         step = min(1.0, self.surface / 2.0)
         dz = max(step, d / 2.0)
@@ -1034,7 +1307,7 @@ class _SizeGrid:
     def estimate(self, scale: float) -> float:
         """Elements a mesh of these sizes is expected to have."""
         return float((self.cell / self.field(scale).astype(np.float64) ** 3).sum()
-                     / _TETS_PER_VOLUME)
+                     / (_TETS_PER_VOLUME * self.aspect))
 
     def scale_for(self, target: float) -> float:
         """The scale whose estimate is ``target`` (the estimate falls as it grows)."""
@@ -1079,56 +1352,51 @@ def _size_scale(
 def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
     """Declare the surfaces on the sides ``x = x0`` and ``y = y0`` periodic copies of their
     translates on ``x = x1`` and ``y = y1``. Returns ``(slave surface, axis)``."""
+    from scipy.spatial import cKDTree
+
     x0, x1, y0, y1 = bounds
     scale = max(x1 - x0, y1 - y0)
     tol = 1e-6 * scale
+    # faces are told apart by their outlines, sampled along their boundary curves at
+    # about ``step``: OpenCASCADE's areas and centres of mass of thin trimmed faces (a
+    # strip of matrix between two fibres) can be off by over ten per cent, differently
+    # on the two sides, while the outlines themselves agree
+    step = 5e-4 * scale
     side: dict[str, list] = {k: [] for k in ("x0", "x1", "y0", "y1")}
     for _, tag in gmsh.model.getEntities(2):
         bx = np.array(gmsh.model.getBoundingBox(2, tag))
-        com = np.array(occ.getCenterOfMass(2, tag))
-        area = occ.getMass(2, tag)
         for key, axis, value in (("x0", 0, x0), ("x1", 0, x1), ("y0", 1, y0), ("y1", 1, y1)):
             lo, hi = bx[axis], bx[axis + 3]
             if abs(lo - value) < 1e3 * tol and abs(hi - value) < 1e3 * tol:
-                side[key].append((tag, com, area, bx))
+                side[key].append((tag, bx, _outline(gmsh, tag, step)))
     slaves = []
     for axis, (lo, hi, shift) in enumerate((("x0", "x1", x1 - x0), ("y0", "y1", y1 - y0))):
         move = np.zeros(3)
         move[axis] = shift
-        masters = side[hi]
+        masters = [(m, mb, cKDTree(pts - move)) for m, mb, pts in side[hi]]
         taken: set[int] = set()
-        for tag, com, area, bx in side[lo]:
-            # the translate of the face on the far side: the same extent and nearly the
-            # same area and centre, the closest in extent and centre first. OpenCASCADE
-            # cuts the two sides independently and approximates each intersection curve
-            # on its own, so the outlines differ by a fraction of a micrometre: the
-            # extents still agree to rounding, but the area of a thin strip between two
-            # fibres, or of a fibre leaving the side part way up, can be a few parts in a
-            # hundred off and its centre move along the strip by as much of its length;
-            # hence allowances that grow with the face's length and area mismatch. The
-            # extents, matched on all six bounds, are what tell faces apart
-            length = (bx[3:] - bx[:3]).max()
-            allowed = 5e-2 * area + 5e-4 * scale * length
-            best, best_d, best_dist = None, np.inf, np.inf
-            for m, c, a, mb in masters:
+        for tag, bx, pts in side[lo]:
+            # the translate of the face on the far side: the same extent, and an outline
+            # through the same points. OpenCASCADE cuts the two sides independently and
+            # approximates each intersection curve on its own (and parametrises it on its
+            # own), so the outlines agree only to a few parts in a thousand of the box
+            # where a fibre grazes the side; they must agree as closely as the extents
+            best, best_d = None, np.inf
+            for m, mb, tree in masters:
                 if m in taken:
                     continue
                 ext = np.abs(np.r_[mb[:3] - move - bx[:3], mb[3:] - move - bx[3:]]).max()
-                if ext > 1e-2 * scale or abs(a - area) > allowed:
+                if ext > 1e-2 * scale:
                     continue
-                dist = np.linalg.norm(c - move - com)
-                # a strip a fraction shorter at one end has its centre moved by about
-                # that fraction of its length
-                slack = dist - abs(a - area) / max(area, 1e-300) * length
-                if ext + dist < best_d:
-                    best, best_d, best_dist = m, ext + dist, slack
-            if best is None or best_dist > 1e-2 * (scale + length):
+                dist = tree.query(pts, distance_upper_bound=best_d)[0].max()
+                if dist < best_d:
+                    best, best_d = m, dist
+            if best is None or best_d > 1e-2 * scale + step:
                 bb = [round(v, 2) for v in bx]
                 raise RuntimeError(
-                    f"no periodic partner for surface {tag} on side {lo} (centre "
-                    f"{np.round(com, 2).tolist()}, area {area:.3g}, box {bb}). The geometry "
-                    "of the two sides differs there; a different section spacing or gap "
-                    "usually avoids it."
+                    f"no periodic partner for surface {tag} on side {lo} (box {bb}, "
+                    f"outline {best_d:.3g} off). The geometry of the two sides differs "
+                    "there; a different section spacing or gap usually avoids it."
                 )
             taken.add(best)
             t = np.eye(4)
@@ -1136,6 +1404,23 @@ def _set_periodic(gmsh, occ, bounds) -> list[tuple[int, int]]:
             gmsh.model.mesh.setPeriodic(2, [tag], [best], t.ravel().tolist())
             slaves.append((tag, axis))
     return slaves
+
+
+def _outline(gmsh, tag: int, step: float) -> np.ndarray:
+    """Points on the boundary curves of surface ``tag``, about ``step`` apart."""
+    out = []
+    for _, curve in gmsh.model.getBoundary([(2, tag)], oriented=False):
+        curve = abs(curve)
+        lo, hi = gmsh.model.getParametrizationBounds(1, curve)
+        u = np.linspace(lo[0], hi[0], 65)
+        p = np.reshape(gmsh.model.getValue(1, curve, u), (-1, 3))
+        length = np.linalg.norm(np.diff(p, axis=0), axis=1).sum()
+        n = int(min(max(65, np.ceil(2 * length / step) + 1), 20001))
+        if n > 65:
+            u = np.linspace(lo[0], hi[0], n)
+            p = np.reshape(gmsh.model.getValue(1, curve, u), (-1, 3))
+        out.append(p)
+    return np.vstack(out) if out else np.zeros((0, 3))
 
 
 def _volumes(p: np.ndarray, cells: np.ndarray) -> np.ndarray:

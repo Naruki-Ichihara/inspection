@@ -38,6 +38,12 @@ with one mask `(H, W)` for all slices or one per slice `(n, H, W)`.
 Labels are `uint8`: 0 is unlabelled (in a stroke) or unassigned (in a result: outside
 the mask, or no evidence for any class), `1 ... n_classes` the classes.
 
+Annotated slices of another stack, such as another region of the same volume, can teach
+the segmenter as well: `seg.set_examples([(grey, mask, labels), ...])`, each `(h, w)` of
+any size. They go through the segmenter's own features and tree, so their labels carry
+by what the pixels look like, not by where they are, and add to the dictionary with the
+segmenter's own annotations.
+
 ## Method
 
 The method of Dahl and Dahl[^1][^2], implemented independently:
@@ -79,33 +85,38 @@ segmented again in a fraction of a second.
 Memory: the features of one slice take $60 \cdot \mathrm{len}(\sigma)$ bytes per pixel
 (720 MB for a 2000 × 2000 slice at three scales).
 
-## Touching fibres: marked centres
+## Cross-sections: peaks of the fibre probability
 
-Where fibres touch without a visible boundary, a class of the pixels (fibre or matrix)
-cannot tell them apart. Marking the **centre** of each fibre, including in the dense
-clusters, turns the separation into a classification: the centres are learnt as a class
-of their own, a small disk inside each fibre. The dictionary then learns how a fibre
-centre looks from its neighbourhood, touching or not, and the maxima of the centre
-probability become the markers of a watershed that splits the fibre classes into
-cross-sections (`inspection.segmentation.split_by_probability`):
+The fibre cross-sections are taken from the probability of the fibre classes, not from
+the labels: each maximum of the probability (averaged over a few slices along the
+fibres) seeds one cross-section, which takes the pixels of the probability's body that
+flow down to it (`inspection.segmentation.split_at_peaks`). A fibre too faint for its
+pixels to be labelled fibre still has a peak, and is kept; a speck with no peak is
+dropped. Touching fibres are split where the probability dips between their peaks.
 
 ```python
-from inspection.segmentation import split_by_probability
+from inspection.segmentation import split_at_peaks
 
-# classes 1 Fibre, 2 Matrix; the centres learnt as class 3
-labels, centre = seg.segment_all(probability_of=3)       # uint8 0 ... 255
-p = centre[k - 2 : k + 3].mean(axis=0) / 255.0           # averaged over ±2 slices (UD)
-objects = split_by_probability(np.isin(labels[k], (1, 3)), p, min_distance=5, threshold=0.3)
+# classes 1 Fibre, 2 Matrix; marked centres learnt as class 3, counted as fibre
+labels, fibre = seg.segment_all(probability_of=(1, 3))   # uint8 0 ... 255
+p = fibre[k - 2 : k + 3].mean(axis=0) / 255.0            # averaged over ±2 slices (UD)
+objects = split_at_peaks(p, min_distance=5, peak=0.5, body=0.4)
 ```
 
-A centre needs a small disk rather than one pixel: neighbouring pixels have nearly the
-same patch, so only a target of some width makes the probability peak at the centre.
-Averaging the centre probability over a few slices along the fibres uses their
-continuity in a unidirectional material.
+Averaging over a few slices uses the fibres' continuity in a unidirectional material.
+
+### Touching fibres: marked centres
+
+Where fibres touch without a visible dip, marking the **centre** of each fibre helps:
+the centres are learnt as a class of their own, a small disk inside each fibre, so the
+dictionary learns how a fibre centre looks from its neighbourhood and the probability
+peaks there. A centre needs a small disk rather than one pixel: neighbouring pixels have
+nearly the same patch, so only a target of some width makes the probability peak at the
+centre. The centre class is counted as fibre.
 
 The appearance of a fibre depends on its diameter in pixels, so the scales follow it: the
 feature scales about 0.1, 0.2 and 0.3 of the diameter, the patch about 0.9 of it, the
-centre disks 0.2 and the smallest distance between centres 0.5.
+centre disks 0.2 and the smallest distance between peaks 0.5.
 
 ## In the viewer
 
@@ -114,8 +125,9 @@ the plane of its slices (normal to the region's axis by default, or to z, y or x
 the classes (click a colour to change it, double-click a name to rename it), paint by
 dragging with the left button (the right button erases), and press **Build model**: from
 then on every stroke updates the segmentation of the slice shown. **Apply to region**
-segments every slice of the region and adds the result to the Results panel, with the
-voxel count and fraction of each class.
+segments every slice of the region and puts the result in the Results panel, with the
+voxel count and fraction of each class. Each region and plane has one InSegt result:
+applying again overwrites it, in its place.
 
 A class ticked **Fibre** (the default *Fibre* class is) marks fibres with a click: a
 click at a fibre's centre paints a disk of the **fibre diameter** as that class and keeps
@@ -125,13 +137,23 @@ hidden class (a disk of 0.2 diameter inside each fibre), which the segmentation 
 the fibre class around it; a centre whose pixel is erased or painted another class is
 forgotten. The fibre diameter also sets the feature scales, patch and split distance;
 left "by hand", a click paints a disk of twice the split distance. Under
-*Cross-sections*, the averaging over slices, the centre threshold and the smallest
-distance between centres are set, and *Preview cross-sections* shows the slice split at
-its centres. With marked fibres, Apply also adds the cross-sections, one label per fibre
-and slice, ready for Analysis → UD fibre tracking.
+*Cross-sections*, the averaging over slices, the peak and body thresholds of the fibre
+probability and the smallest distance between peaks are set, and *Preview
+cross-sections* shows the slice's cross-sections. With a class ticked Fibre, Apply also
+adds the cross-sections, one label per fibre and slice, ready for Analysis → UD fibre
+tracking.
 
-The annotations (strokes and marked fibres) are kept with the results, so Results →
-Edit brings them back to change them and run again (see Reading and writing).
+The annotations are kept per region and plane. Choosing another region keeps those
+drawn so far, and returning to a region brings its own back to edit. With **Learn from
+the other regions** (on by default), the slices annotated in the other regions and
+planes of the volume also train the model of the region shown. A labelling drawn once in
+one region thus segments the others, and strokes added there refine it. The model's line
+says how many slices of which regions it learns from; **Forget them** drops them. A new
+volume starts afresh.
+
+The annotations (strokes and marked fibres, and those of the other regions learnt from)
+are kept with the results, so Results → Edit brings them back, with the settings, to
+change them and apply again, which overwrites that result (see Reading and writing).
 
 [^1]: A. B. Dahl and V. A. Dahl, "Dictionary based image segmentation", *Scandinavian
     Conference on Image Analysis* (SCIA), 2015.

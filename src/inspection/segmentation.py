@@ -16,6 +16,10 @@ flooded from its maxima (:func:`distance_markers`) by a marker-controlled waters
 (:func:`watershed`). Every object of the binary image keeps at least one label: nothing
 is removed.
 
+A probability map (e.g. of the fibre classes of a learnt segmentation) gives the
+cross-sections directly (:func:`split_at_peaks`): one object at each of its peaks, with
+no binary image first, so a faint object keeps its peak.
+
 Examples
 --------
 >>> import numpy as np
@@ -50,6 +54,7 @@ __all__ = [
     "otsu_threshold",
     "probability_markers",
     "split",
+    "split_at_peaks",
     "split_by_probability",
     "split_stack",
     "watershed",
@@ -270,6 +275,48 @@ def split_by_probability(
     markers = _complete(markers, distance, objects, n_objects)
     w = float(min_distance if weight is None else weight)
     return watershed(-(distance + w * np.asarray(probability, np.float64)), markers, binary)
+
+
+def split_at_peaks(
+    probability: np.ndarray,
+    min_distance: int = 3,
+    peak: float = 0.5,
+    body: float = 0.4,
+) -> np.ndarray:
+    """Cross-sections of a 2D probability map, e.g. of the fibre classes: one object per
+    maximum, without thresholding the classes first.
+
+    Every maximum of at least ``peak`` (:func:`probability_markers`) seeds an object,
+    which takes the pixels of probability ``body`` or more that flow down to it (a
+    watershed of ``-probability``). Pixels of the body reached by no maximum stay
+    background, so a faint fibre is kept as long as its peak stands out, and a faint
+    speck with no peak is dropped.
+
+    Parameters
+    ----------
+    probability
+        2D probability in [0, 1].
+    min_distance
+        Smallest distance between two maxima (a square window) [pixels]; about a fibre
+        radius.
+    peak
+        Smallest probability of a maximum.
+    body
+        Smallest probability of a pixel of an object; at most ``peak``.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``int32`` labels ``1 ... n``, 0 in the background.
+    """
+    p = np.asarray(probability, dtype=np.float64)
+    if p.ndim != 2:
+        raise ValueError(f"probability must be 2D, got shape {p.shape}")
+    if not 0.0 <= body <= peak:
+        raise ValueError(f"need 0 <= body <= peak, got body {body}, peak {peak}")
+    mask = p >= body
+    markers = probability_markers(p, min_distance, peak, mask)
+    return watershed(-p, markers, mask)
 
 
 @numba.njit(cache=True)

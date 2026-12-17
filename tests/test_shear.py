@@ -20,7 +20,7 @@ from inspection.plugin.composites.shear_fit import (
 DATA = pathlib.Path(__file__).parent / "data"
 REF = np.load(DATA / "reference_shear.npz")
 RTOL = 1e-5
-LAWS = range(len(material.list_materials()))
+LAWS = range(sum(k.endswith("_params") and k.startswith("law") for k in REF.files))  # not the user's
 
 
 def _law(i):

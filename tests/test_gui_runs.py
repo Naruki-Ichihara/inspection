@@ -174,16 +174,16 @@ def test_insegt_run_keeps_its_annotations(setup, qtbot, tmp_path):
     iw._region_reset()
     iw.diameter.setValue(0.0)
     w.edit_result(sections)  # either result of the run
-    assert notes == [] and iw.editing is sections
+    assert notes == [] and iw.editing is None  # no editing mode: Apply overwrites
     assert [c[0] for c in iw.classes] == ["Fibre", "Matrix"] and iw.fibre_labels() == [1]
     assert iw.diameter.value() == 8.0 and iw.annotated() == [k]
     assert np.array_equal(iw.annotations[k], annotation)
     assert len(iw.centre_points[k]) == n
     qtbot.waitUntil(lambda: iw.segmenter is not None and iw._thread is None, timeout=30000)
 
-    # made again without marked fibres: the classes replace, the cross-sections go
-    iw.centre_points[k].clear()
-    iw._stroke_finished()
+    # made again with no class ticked Fibre: the classes replace, the cross-sections go
+    iw.classes[0][2] = False
+    iw._sync_classes()
     (again,) = apply(qtbot, iw)
     results = w.state.results
     assert len(results) == 1 and results[0] is again and isinstance(again, LabelLayer)

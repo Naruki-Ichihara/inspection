@@ -43,9 +43,15 @@ interfaces.
        dropped.
    - A fibre that would graze a side of the region is settled, because OpenCASCADE
      cannot cut a surface that grazes a plane. A fibre drifting across a side grazes it
-     somewhere. So for each fibre near a side it is decided once whether it crosses that
-     side; it is then moved where needed to cross it, or to stay clear of it, by a tenth
-     of a diameter all along. Its radius is kept.
+     somewhere, from within the region or from without (its centre outside, a sliver
+     of it inside). So for each fibre near a side it is decided once whether it crosses
+     that side; it is then moved where needed to cross it, or to stay clear of it, by
+     `side_margin` (0.1 d) all along. Its radius is kept. Fibres moved apart again after
+     this are settled once more; any still too close at the end are dropped.
+     A crossing fibre passes the band of twice `side_margin` around the side within one
+     section step, so it tilts there by about twice `side_margin` over the section
+     spacing. A smaller `side_margin` tilts it less, but the surface cuts the side more
+     nearly tangentially, and meshing may fail; with none, it fails.
 3. **Mesh**: tetrahedra, sized by material:
    - `size` (d/4) in the matrix and on the fibres' surfaces;
    - `fibre_size` (2 `size`) inside the fibres, growing from `size` at a fibre's surface
@@ -120,11 +126,24 @@ z, the fibre direction, is not periodic.
 4. **Copies and conflicts**: a fibre crossing a side also enters through the opposite
    side, as its translated copy. Distances are periodic, so fibres facing each other
    across a seam are shifted apart (or shrunk), or dropped, like any others.
+
+   Before that, fibres doubled across the sides are dropped. The fibres along one side
+   and those along the opposite side were not cut to fit each other: a copy may land
+   on a fibre of the other side, the same fibre seen twice or two that cannot both fit
+   across the seam. Pushing such a pair apart moves it by most of a diameter, and the
+   push spreads through the packing and straightens the fibres far from the sides. The
+   number of fibres the cell should hold is taken from the interior: the number of
+   fibre centres at least d from the sides per area, averaged over the slices, times
+   the area of the cross-section. While there are more fibres than that, the fibre
+   whose copy comes within d / 2 of another fibre (its centre inside it), and overlaps
+   most across the sides, is dropped. Fibres only close across a seam are kept and
+   shifted apart. `m.info["fibres_doubled"]` counts the fibres dropped so.
 5. **Periodic mesh**: the surfaces of opposite sides are declared periodic in gmsh, so
    their nodes match by translation. OpenCASCADE cuts the two sides independently, so a
-   face and its translate may differ slightly in area. Each face is
-   paired with the face on the opposite side of the same extent and nearly the same
-   area, the nearest centre first; the mesh of the far side is then copied exactly. `m.periodic` lists them as rows
+   face and its translate may differ slightly in outline. Each face is paired with the
+   face on the opposite side of the same extent whose outline, sampled along its
+   boundary curves, lies closest to it (OpenCASCADE's areas and centres of thin faces
+   are too inaccurate to pair by); the mesh of the far side is then copied exactly. `m.periodic` lists them as rows
    `(master, slave, axis)`: node `slave` on `x = x0` (axis 0) or `y = y0` (axis 1) is node
    `master` on the opposite side minus the period. Periodic boundary conditions are set
    from these pairs in the solver.
@@ -138,8 +157,8 @@ Analysis → **UD fibre tracking** → **Generate FE mesh** (Ctrl+Shift+E) opens
 window. It needs gmsh.
 
 - **Inputs**: a tracked fibres result and the diameter (from the result). The matrix
-  element size, fibre element size, section spacing and least gap are each "auto"
-  (derived from d) at their minimum. **Around a fibre** is the least number of elements
+  element size, fibre element size, section spacing, least gap and side margin are each
+  "auto" (derived from d) at their minimum. **Around a fibre** is the least number of elements
   around a fibre's circumference (12). **Aim at** (1,000,000 elements by default) scales
   the sizes together to about that many elements; at its minimum ("off") the sizes are
   used as given. **Too

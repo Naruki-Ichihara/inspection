@@ -170,3 +170,28 @@ def test_split_by_probability_uses_the_centres():
     assert not probability_markers(prob * 0.1, 4, threshold=0.3).any()
     with pytest.raises(ValueError):
         split_by_probability(img, prob[:5], 4)
+
+
+def test_split_at_peaks_keeps_a_faint_peak_and_drops_a_flat_speck():
+    from inspection.segmentation import split_at_peaks
+
+    yy, xx = np.mgrid[:24, :48] + 0.5
+
+    def bump(cy, cx, height, width=3.0):
+        return height * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * width**2))
+
+    # two touching fibres, a faint one (below 0.5 everywhere but its peak) and a flat
+    # speck of the body's level with no peak above the threshold
+    p = bump(12, 8, 0.9) + bump(12, 15, 0.9) + bump(12, 34, 0.55)
+    p[2:4, 44:46] = 0.42
+    lab = split_at_peaks(p, min_distance=3, peak=0.5, body=0.4)
+    assert lab.max() == 3
+    assert len({lab[12, 8], lab[12, 15], lab[12, 34]}) == 3 and lab[12, 34] > 0
+    assert lab[2, 44] == 0  # the speck: body but no peak
+    assert (lab[p < 0.4] == 0).all()  # nothing below the body threshold
+    # a peak below the threshold is no cross-section
+    assert split_at_peaks(bump(12, 24, 0.45), 3, peak=0.5, body=0.4).max() == 0
+    with pytest.raises(ValueError):
+        split_at_peaks(p, 3, peak=0.4, body=0.5)
+    with pytest.raises(ValueError):
+        split_at_peaks(p[None], 3)
