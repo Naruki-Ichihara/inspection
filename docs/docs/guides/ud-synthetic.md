@@ -12,7 +12,7 @@ for checking the tracking and the periodic step against a known answer:
 from inspection.plugin.ud_fiber_track.synthetic import synthetic_ud
 
 s = synthetic_ud(shape=(150, 150, 150), diameter=10.0, vf=0.55, seed=0)
-s.save("synthetic_ud")  # slice_0000.tif ... and truth.npz (centres, offsets, labels)
+s.save("synthetic_ud")  # slice_0000.tif ... and truth.npz (centres, offsets, labels, diameter, params)
 ```
 
 The fibres are packed without overlap (random, from a shaken lattice), and move along z

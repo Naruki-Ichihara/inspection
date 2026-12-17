@@ -25,7 +25,13 @@ img = read_image("slice_0001.dcm")                # one slice
   caller cancels.
 - **Cropping while reading.** `crop=(y_range, x_range)` with two slices, e.g.
   `crop=(slice(100, 900), slice(50, 950))`, is applied to each slice as it is read, so a
-  large scan never has to fit in memory uncropped.
+  large scan never has to fit in memory uncropped. `read_image` takes `crop` too.
+- **Reorienting while reading.** `transform=AxisTransform(...)`
+  (`inspection.volume`) swaps and flips the axes: each slice is written straight into its
+  place in the reoriented volume, with no second copy. `AxisTransform.swap(0, 1)` exchanges
+  z and y, `AxisTransform.flipped(2)` reverses x, and `a.then(b)` chains two. In the
+  viewer, **Edit → Axes** (Ctrl+T) does the same with a 3D preview, then reads the images
+  again in the new layout.
 - **Data type.** The native dtype is returned and nothing is rescaled, neither per slice
   nor per volume, so intensities stay comparable across slices.
 - **DICOM.** The stored pixel values (`pixel_array`), without rescale slope or intercept.
@@ -47,6 +53,17 @@ One value per voxel (VTK cell data), any number of named arrays of the same shap
 map one to one, VTK X = `x`, Y = `y`, Z = `z`. VTK draws Y upwards, so slices appear flipped
 vertically against an image viewer; rotate 180 degrees about X in ParaView to match.
 `spacing` and `origin` are given in array-axis order `(z, y, x)`.
+
+## In the viewer
+
+- **File → Import images** (Ctrl+I): slices, a stack or DICOM, with the slice range,
+  the crop and the voxel size.
+- **Export → Slices as TIFF** (Ctrl+E): slices of the volume as TIFF images, with the
+  results shown.
+- **Export → Selected result** and **File → Import results**: one result of the Results
+  panel as `.npz`.
+- **Export → Regions** and **File → Import regions**: every region of interest, as
+  `.json`.
 
 ## Saving a whole session
 
@@ -84,7 +101,8 @@ with zipfile.ZipFile("session.inscene") as zf:
 
 `inspection.gui.scene_io.save_scene(path, state)` and `load_scene(path)` do the same in
 code. A result taken out of the archive opens with File → Import results. So does an
-FE mesh written with Generate FE mesh → Save mesh.
+FE mesh saved as `.npz` with Analysis → UD fibre tracking → Generate FE mesh → Save
+mesh (not as `.vtu`).
 
 ## Editing a run
 

@@ -1,6 +1,6 @@
 ---
 title: Coordinate system
-sidebar_position: 2
+sidebar_position: 3
 ---
 
 # Coordinate system
@@ -21,7 +21,9 @@ the columns, $y$ down the rows and $z$ through the slices.*
 | `z` | first, `volume[z, ...]` | slice index; the nominal fibre direction | |
 
 A volume is the array `volume[z, y, x]`, the way numpy and scikit-image index an image as
-`image[y, x]`. The origin is the top-left corner of the first slice.
+`image[y, x]`. The origin is the top-left corner of the first slice. A scan whose fibres
+do not run along the slices can be reoriented while it is read (`AxisTransform`, Edit →
+Axes in the viewer; see [Reading and writing](guides/io)).
 
 ## Everything follows the array order `(z, y, x)`
 
@@ -29,6 +31,7 @@ A volume is the array `volume[z, y, x]`, the way numpy and scikit-image index an
 |---|---|
 | volume, masks, angle maps | `(z, y, x)` |
 | crop while reading | `crop=(y_range, x_range)`, two slices |
+| axis transform | `AxisTransform(order, flip)`, axes numbered 0 = z, 1 = y, 2 = x |
 | structure tensor | `(6, z, y, x)`, components `[zz, zy, zx, yy, yx, xx]` |
 | fibre direction `d.vector` | `(3, z, y, x)`, components `[v_z, v_y, v_x]`, also `d.z`, `d.y`, `d.x` |
 | reference / mean direction | `[z, y, x]` |

@@ -25,9 +25,9 @@ interfaces.
          space around it.
        - A pair always moves along one direction, its mean over the whole length, so no
          two fibres swap sides between sections.
-       - The shifts are smoothed along z, so a trajectory bends smoothly around a
-         conflict and stays as measured elsewhere. Then the sections are separated
-         again.
+       - The shifts are smoothed along z (`smooth`, a Gaussian of d slices by default; 0:
+         not smoothed), so a trajectory bends smoothly around a conflict and stays as
+         measured elsewhere. Then the sections are separated again.
        - Where two smooth trajectories would still come too close between sections, a
          section is added there and the whole step is redone.
        - There is no limit on the shift.
@@ -56,8 +56,12 @@ interfaces.
    - `size` (d/4) in the matrix and on the fibres' surfaces;
    - `fibre_size` (2 `size`) inside the fibres, growing from `size` at a fibre's surface
      to this at its core, so the fibres take fewer elements;
-   - at least `curvature` (12) elements around a fibre's circumference, finer than
-     `size` where that needs it.
+   - at least `curvature` (16) elements around a fibre's circumference, finer than
+     `size` where that needs it;
+   - with `aspect` (1 by default), elements that many times longer along the fibres (z)
+     than across, so about that many times fewer. The sizes above are across. The region
+     is meshed squeezed along z by `aspect` and stretched back, so the element qualities
+     reported are those of the squeezed elements.
 
    With `target_elements`, the three are scaled together, their ratios kept, to give
    about that many elements. A first guess comes from the volumes of matrix and fibres
@@ -65,7 +69,7 @@ interfaces.
    `size`). The box is then meshed, its elements counted and the sizes corrected, up to
    four times, until within 10 %. Only the meshing is repeated, not the geometry.
    `m.info` gives the sizes used (`size`, `fibre_size`, `curvature`), the factor
-   (`size_scale`) and the meshings (`mesh_passes`).
+   (`size_scale`), the meshings (`mesh_passes`) and `aspect`.
 
    The elements are then improved by gmsh's Netgen optimiser (`optimize`), and made
    quadratic with `order=2` (TET10, node order of VTK and meshio).
@@ -156,13 +160,14 @@ gmsh's own optimiser only.
 Analysis → **UD fibre tracking** → **Generate FE mesh** (Ctrl+Shift+E) opens its own
 window. It needs gmsh.
 
-- **Inputs**: a tracked fibres result and the diameter (from the result). The matrix
+- **Fibres**: a tracked fibres result and the diameter (from the result). The matrix
   element size, fibre element size, section spacing, least gap and side margin are each
-  "auto" (derived from d) at their minimum. **Around a fibre** is the least number of elements
-  around a fibre's circumference (12). **Aim at** (1,000,000 elements by default) scales
-  the sizes together to about that many elements; at its minimum ("off") the sizes are
-  used as given. **Too
-  close** chooses how fibres closer than the diameter plus the gap are separated: shift
+  "auto" (derived from d) at their minimum. **Around a fibre** is the least number of
+  elements around a fibre's circumference (16). **Aim at** scales the sizes together to
+  about that many elements; at its minimum, "off" (the default), the sizes are used as
+  given. **Aspect along fibres** (4 by default here; 1 makes the elements equal in all
+  directions) makes the elements that many times longer along the fibres. **Too close**
+  chooses how fibres closer than the diameter plus the gap are separated: shift
   apart (the default; the diameter is kept) or shrink. **Min diameter** (in % of d,
   default 80 %) applies when shrinking: fibres that would have to shrink further are
   left out. Also

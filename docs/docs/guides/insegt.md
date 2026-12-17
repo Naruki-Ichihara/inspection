@@ -67,8 +67,8 @@ The method of Dahl and Dahl[^1][^2], implemented independently:
    linked to it, $P_c(y) = \operatorname{mean}_d D_c(a(y - d), d)$, normalised over the
    classes. The label is the most probable class.
 
-The tree is learnt once (seconds); a stroke only updates $D$, so the slice shown is
-segmented again in a fraction of a second.
+The tree is learnt once; a stroke only updates $D$, so only the slice shown is
+segmented again.
 
 ## Settings
 
@@ -79,6 +79,7 @@ segmented again in a fraction of a second.
 | `patch_size` | 9 | propagation patch [pixels], odd; about the size of a feature |
 | `training_samples` | 30000 | pixels sampled to build the tree |
 | `training_slices` | 5 | evenly spaced slices the samples come from |
+| `iterations` | 10 | Lloyd iterations per split of the tree |
 | `seed` | 0 | sampling and k-means initialisation |
 | `workers` | 1 | feature filters computed concurrently (threads) |
 
@@ -116,7 +117,7 @@ centre. The centre class is counted as fibre.
 
 The appearance of a fibre depends on its diameter in pixels, so the scales follow it: the
 feature scales about 0.1, 0.2 and 0.3 of the diameter, the patch about 0.9 of it, the
-centre disks 0.2 and the smallest distance between peaks 0.5.
+radius of the centre disks 0.2 and the smallest distance between peaks 0.5.
 
 ## In the viewer
 
@@ -133,7 +134,7 @@ A class ticked **Fibre** (the default *Fibre* class is) marks fibres with a clic
 click at a fibre's centre paints a disk of the **fibre diameter** as that class and keeps
 the centre (a red cross); a right click on a marked fibre removes it, centre and disk.
 A drag still paints with the brush, to correct the disks. The centres are learnt as a
-hidden class (a disk of 0.2 diameter inside each fibre), which the segmentation shows as
+hidden class (a disk of radius 0.2 d inside each fibre), which the segmentation shows as
 the fibre class around it; a centre whose pixel is erased or painted another class is
 forgotten. The fibre diameter also sets the feature scales, patch and split distance;
 left "by hand", a click paints a disk of twice the split distance. Under

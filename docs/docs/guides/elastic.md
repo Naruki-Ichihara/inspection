@@ -50,7 +50,8 @@ with no assumed shape. What does **not** enter is the spatial arrangement: wheth
 misaligned fibres are clustered or scattered.
 
 The ply constants are the initial (linear) ones: $E_1$, $E_2$, $\nu_{12}$, $\nu_{23}$ and
-$G_{12}$ from the [material data](materials), with $G_{23} = E_2 / (2(1+\nu_{23}))$.
+$G_{12}$ from the [material data](materials). The ply must be transversely isotropic: if
+the material's $G_{23}$ differs from $E_2 / (2(1+\nu_{23}))$, a `ValueError` is raised.
 
 ## Frame
 
@@ -61,7 +62,8 @@ $G_{12}$ from the [material data](materials), with $G_{23} = E_2 / (2(1+\nu_{23}
 
 The mean frame absorbs a rigid tilt of the specimen in the scanner, so what remains is the
 effect of the spread alone, directly comparable with the ply constants. The two frames
-coincide when the fibres run along `z`. `r.frame` gives the axes in array coordinates
+coincide when the fibres run along `z`. If the mean direction lies along `y`, axis 2 is
+`x` projected normal to axis 1 instead. `r.frame` gives the axes in array coordinates
 `[z, y, x]` ([Coordinate system](../coordinates)).
 
 ## Scope

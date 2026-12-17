@@ -47,7 +47,7 @@ class Settings:
 
     max_shear_stress: float = 200.0
     """Upper end of the shear-stress grid (MPa). Must reach past the point where every
-    curve's strain turns back up (about 150 MPa for IM7/8552)."""
+    curve's strain turns back up."""
     shear_stress_step: float = 0.01
     """Shear-stress step (MPa). The strain grid has as many points as this grid."""
     max_strain: float = 0.02

@@ -8,7 +8,7 @@ sidebar_position: 3
 ## Ramberg-Osgood law
 
 $$
-\gamma(\tau) = \frac{\tau}{G_{12}} + K \left(\frac{\tau}{\tau_y}\right)^{n}
+\gamma(\tau) = \frac{\tau}{G_{12}} + K \left(\frac{|\tau|}{\tau_y}\right)^{n} \operatorname{sign}\tau
 $$
 
 odd in $\tau$, so its tangent modulus $G_t = \mathrm{d}\tau/\mathrm{d}\gamma$ is even.
@@ -44,6 +44,15 @@ elastic window (chosen where the secant modulus is flat), and only $A = K/\tau_y
 and $n$ are fitted (relative residuals by default, since a shear curve spans decades in
 strain). $\tau_y$ then follows from the 0.7-secant convention.
 
+- Give exactly one of `elastic_window=(min, max)` (MPa) and `shear_modulus=G` (a known
+  G); `estimate_shear_modulus` measures G over a window on its own.
+- `tau_y=` expresses K against a given stress instead; `secant_ratio=` changes the 0.7
+  of the convention.
+- `min_stress` and `max_stress` limit the points used for K and n. Points after the
+  stress peak (a softening branch) are dropped.
+- The fit raises `ValueError` if G sits more than 5 % below the 98th-percentile secant
+  modulus: the window is then in the knee, or the strain units are wrong.
+
 ## Matrix to ply (Halpin-Tsai)
 
 ```python
@@ -52,7 +61,7 @@ from inspection.plugin.composites.micromechanics import HalpinTsaiParams, matrix
 params = HalpinTsaiParams(Vf=0.6, fiber_shear_modulus=27900.0, fiber_transverse_modulus=8670.0,
                           matrix_poisson_ratio=0.3, fiber_poisson_ratio=0.2,
                           xi_shear=1.0, xi_transverse=2.0)
-ply = matrix_to_ply(fit.law, params)      # ply.shear_law, ply.E2, ply.nu12
+ply = matrix_to_ply(fit.law, params)      # ply.shear_law, ply.E2, ply.nu12, ply.E_m, ply.shear_scale
 ```
 
 A neat-resin law cannot be used for a ply as it is: the ply's $G_{12}$ is several times the

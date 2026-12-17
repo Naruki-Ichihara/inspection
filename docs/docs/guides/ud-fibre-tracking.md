@@ -97,6 +97,7 @@ distance follows from the fibre diameter `d`; `Settings` overrides any of them.
 | `max_overlap` | 15 slices | bridge |
 | `seed_every` | 20 slices | fill |
 | `mismatch` | 10° | realign |
+| `sigma` | 2 slices | realign |
 | `min_length` | 20 slices | remove |
 | `enforce` | off | close |
 
@@ -108,7 +109,7 @@ centroids of the slice's cross-sections are linked to the predictions
 
 - **Prediction**: from the fibre's own motion (its centroid shift per slice, smoothed
   over the slices it has crossed), or from a *drift*: the shift per slice
-  $(v_x / v_z,\ v_y / v_z)$ of the fibre direction $v$ of an orientation analysis,
+  $(v_y / v_z,\ v_x / v_z)$, per row and column, of the fibre direction $v$ of an orientation analysis,
   sampled at the fibre's centre (`drift_from_angles`), where it is known.
 - **Merges**: where the predicted centres of two or more fibres seen in the previous
   slice fall inside one cross-section at least 1.4 times the median cross-section of the

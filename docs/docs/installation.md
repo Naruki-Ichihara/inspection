@@ -50,7 +50,8 @@ pip install -e ".[dev]"       # plus test and lint tools
 ```
 
 Python 3.11 or later. Runtime dependencies: numba, numpy, pillow, pydicom, pyyaml, scipy,
-tifffile. Start the viewer with `inspection-gui`. From Python, every plugin is available.
+tifffile. Start the viewer with `inspection-gui`. From Python, every plugin is available; FE
+meshes need the `mesh` extra (gmsh).
 
 ## Building the installer
 

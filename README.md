@@ -53,20 +53,51 @@ The core never imports the plugins; each plugin is optional.
 ## Install
 
 ```bash
-pip install -e ".[dev]"
+pip install -e .                   # the package
+pip install -e ".[gui]"            # plus the viewer
+pip install -e ".[gui,mesh,dev]"   # plus gmsh for FE meshes, and test and lint tools
 ```
 
-Python 3.11 or later.
+Python 3.11 or later. Start the viewer with `inspection-gui`.
 
 On Windows, the viewer also comes as an installer (`inspection-setup-<version>.exe`):
 installed per user, no administrator rights needed. Each plugin (Composites, InSegt, UD
 fibre tracking, FE mesh) is a component of the installer, all selected by default; the
 viewer shows the menus of the plugins installed. FE mesh includes gmsh (GPL).
 
+## Tests
+
+```bash
+pip install -e ".[dev,gui,mesh]"
+pytest                          # everything
+pytest tests/test_insegt.py     # one module
+pytest -k "not gui"             # without the viewer
+```
+
+The tests are in `tests/`, one module per area:
+
+| Tests | What they check |
+|---|---|
+| `test_io`, `test_volume`, `test_roi` | Reading slices and stacks, axis transforms, regions of interest |
+| `test_orientation*`, `test_segmentation` | Structure tensor and fibre orientation, Otsu threshold, watershed splitting |
+| `test_insegt` | InSegt features, k-means tree, dictionary and segmenter |
+| `test_ud_*` | UD fibre tracking, mending, reconstruction, synthetic volumes, FE meshes |
+| `test_material*`, `test_shear`, `test_elastic`, `test_compressive_strength`, `test_gkm*` | Composites plugin: materials, shear law, elastic properties, strength and kinking models |
+| `test_gui_*` | The viewer and its windows, driven with pytest-qt |
+| `test_plugin`, `test_package`, `test_docs_api` | Plugins import and the core never imports them, the version, the generated API reference |
+
+Reference values are in `tests/data/reference_*.npz`, each made once by the
+`make_reference_*.py` script beside it from another implementation: scikit-image for the
+Otsu threshold, Structure Tensor GUI (the predecessor of `inspection`) for orientation,
+shear law and strength, and the original computations of the kinking models. The tests
+compare against the saved files and need none of these installed. The viewer tests are
+skipped without the `gui` extra and the FE mesh tests without gmsh. The tests use a
+temporary folder for user materials and viewer settings, so they leave the user's own
+untouched.
+
 ## Develop
 
 ```bash
-pytest                                    # tests
 ruff check src tests && black src tests   # lint, format
 cd docs && npm install && npm start       # documentation preview (Node.js 20+)
 ```

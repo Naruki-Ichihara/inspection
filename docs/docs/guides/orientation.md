@@ -38,7 +38,9 @@ fibre diameter (in voxels) follows single fibres; a larger one averages over bun
 It is stored as the six upper-triangular components `[S_zz, S_zy, S_zx, S_yy, S_yx, S_xx]`,
 shape `(6, z, y, x)`, `float32`. Large volumes can be processed in slabs along `z`
 (`chunk_size`), each padded by the slices the filters reach, so the result
-is identical whatever the slab size; `workers` processes slabs in parallel.
+is identical whatever the slab size; `workers` processes slabs in parallel. `mode` sets
+the boundary handling at the volume faces (`"nearest"` by default); `"wrap"` needs the
+whole volume, `chunk_size=None`.
 
 ## Fibre direction
 
@@ -69,3 +71,31 @@ $$
 is 0 where the tensor is isotropic (no preferred direction, e.g. a uniform region) and
 approaches 1 where one direction dominates. Use it to mask voxels whose direction is not
 meaningful, such as matrix-rich regions and voids.
+
+## Over a region
+
+`analyze` computes the maps of a region of interest block by block, keeping only those
+asked for (4 bytes per voxel each). Each block is padded by the reach of the filters, so
+the maps equal those of the whole volume cropped to the region.
+
+```python
+from inspection.orientation import analyze
+
+r = analyze(volume, sigma=2.0, roi=roi, outputs=("theta", "phi", "angle"),
+            reference="mean", memory_budget=1e9, workers=8)
+r.maps["theta"]          # float32 over the region's bounding box, NaN outside the region
+r.mean_direction         # [z, y, x]
+r.statistics()           # per map: count, mean, std, p5, p50, p95
+```
+
+The maps available are `OUTPUTS`: `theta`, `phi`, `tilt_x`, `tilt_y`, `angle` (to the
+reference: the region's mean direction or a given one) and `anisotropy`. Blocks are cubes
+sized to `memory_budget`, or slabs of `chunk_size` slices along z.
+
+## In the viewer
+
+Analysis → **Orientation** (Ctrl+Shift+O) runs `analyze` on a region: choose the
+**Region**, the **Scale σ**, the **Outputs** and the **Reference of the angle map**; under
+**Advanced**, the **Boundary**, **Blocks** and **Threads**. **Run** computes in the
+background with a progress bar, and the maps join the Results panel, where they are
+drawn over the slices and shown as histograms and pole figures.

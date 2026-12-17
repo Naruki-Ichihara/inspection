@@ -61,7 +61,10 @@ returned state is refined to $\lambda = 0$. In uniform compression the mode is f
 **Laminates.** In an off-axis ply at angle $\theta$ the shear barrier becomes
 $Q_{66}(\theta) + (G_t - G_{12})\cos^4\theta$, the fibre-bending term is weighted by
 $\cos^4\theta$, and the axial stress is $E_x(\theta)\,\varepsilon$. The layup is given
-from the compressed face; a node on an interface belongs to the deeper ply.
+from the compressed face; a node on an interface belongs to the deeper ply. `gkm.bend`
+takes exactly one of `thickness` (a UD beam) and `layup`, and reports its progress
+through `progress(done, total)`. The fibre strain at the compressed face
+(`fiber_strain_s`) is NaN when the surface ply is not at 0°.
 
 **Numerical settings** (`gkm.Settings`): nodes through the thickness, the range and number
 of trial mode lengths, the curvature (or strain) steps and the strain at which the march
@@ -86,7 +89,7 @@ stationarity in $\ell$; $\varepsilon_s$ is then minimised over the mode length. 
 thickness enters only through $\kappa$. The layer $3\ell$ deep holds 99.7 % of the mode's
 $A^2$ weight.
 
-The equations need a starting state near the solution: `seed` is a GKM bending result of
+The equations need a starting state near the solution: `seed` is a UD GKM bending result (`thickness`, not `layup`) of
 the same material and $\phi_0$. From the seed's curvature the solution is continued to the
 requested $\kappa$ in steps of at most 1.5x; the result does not depend on the seed. If the
 continuation fails, `NotConverged` is raised. `nsm.profile(result, z)` evaluates the

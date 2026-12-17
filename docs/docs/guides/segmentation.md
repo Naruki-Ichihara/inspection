@@ -48,7 +48,10 @@ labels = split_stack(fibres, min_distance=None)       # no split: connected comp
 
 `min_distance` is about the radius of one object in pixels: larger merges more, smaller
 splits more. The watershed is implemented here (numba); it agrees with scikit-image's
-`watershed` but for ties of equal height, at the same speed.
+`watershed` but for ties of equal height.
+
+From a probability map instead of a binary image (e.g. of the fibre classes of a learnt
+segmentation), `split_at_peaks` gives one object per peak; see [InSegt](insegt).
 
 ## In the viewer
 
@@ -56,6 +59,7 @@ Analysis → Segmentation → Otsu opens a window on one region, sliced normal t
 to any of z, y and x: the phase (bright fibres or
 dark voids), the threshold (Otsu's threshold of the region, from evenly spaced slices, or
 any value) and the watershed's minimum distance, with the objects of the slice shown
-updated as they change. **Apply to region** labels every slice and adds the objects to the
+updated as they change. Unchecking **Split touching objects (watershed)** gives the
+connected objects instead. **Apply to region** labels every slice and adds the objects to the
 Results panel, with their number and size statistics.
 

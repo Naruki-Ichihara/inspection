@@ -306,7 +306,7 @@ class InSegtWindow(RegionWindow):
 
     ``classes`` holds ``[name, colour, fibre]`` per class. A click with a fibre class marks
     a fibre (:class:`AnnotationCanvas`); the marked centres are learnt as a hidden class,
-    label ``len(classes) + 1``, a disk of 0.2 diameter inside each fibre, counted as fibre.
+    label ``len(classes) + 1``, a disk of radius 0.2 d inside each fibre, counted as fibre.
     In the segmentation it is shown as the fibre class around it. The cross-sections are
     taken from the fibre probability (the fibre classes and the centre class), one at each
     of its peaks, not from the labels: a faint fibre the labels lose keeps its peak.
@@ -865,7 +865,7 @@ class InSegtWindow(RegionWindow):
 
     def training_labels(self, k: int) -> np.ndarray:
         """The labels slice ``k`` is learnt from: its annotation, with a disk of the hidden
-        centre class (0.2 diameter) at each marked fibre, inside the fibre."""
+        centre class (radius 0.2 d) at each marked fibre, inside the fibre."""
         labels = self.annotations.get(k)
         labels = np.zeros(self.stack.shape[1:], np.uint8) if labels is None else labels
         return self._training_labels(labels, self.centre_points.get(k), self.slice_mask(k))
