@@ -156,8 +156,8 @@ and the papers of the methods you use:
 | Method | Used in | Reference |
 |---|---|---|
 | Compressive strength from the distribution of fiber deviation angles | `plugin.composites.compressive_strength` | Ichihara et al., Compos. Part A 210 (2026) 110136, [doi:10.1016/j.compositesa.2026.110136](https://doi.org/10.1016/j.compositesa.2026.110136); Ichihara et al., Compos. Part B 291 (2025) 112052, [doi:10.1016/j.compositesb.2024.112052](https://doi.org/10.1016/j.compositesb.2024.112052) |
-| Gradual kinking model: kink initiation in compression and bending of UD beams and laminates | `plugin.composites.gkm` | Ichihara et al., SSRN preprint 7747279 (2026), [doi:10.2139/ssrn.7747279](https://doi.org/10.2139/ssrn.7747279) |
-| Near-surface model: kink initiation of a UD ply under a strain gradient | `plugin.composites.nsm` | Ichihara et al., SSRN preprint 7798698 (2026), [doi:10.2139/ssrn.7798698](https://doi.org/10.2139/ssrn.7798698) |
+| Gradual kinking model: kink initiation in compression and bending of UD beams and laminates | `plugin.composites.gkm` | Ichihara et al., SSRN preprint 7747279 (2026), under review, [doi:10.2139/ssrn.7747279](https://doi.org/10.2139/ssrn.7747279) |
+| Near-surface model: kink initiation of a UD ply under a strain gradient | `plugin.composites.nsm` | Ichihara et al., SSRN preprint 7798698 (2026), under review, [doi:10.2139/ssrn.7798698](https://doi.org/10.2139/ssrn.7798698) |
 | Fiber tracking and mending, periodic fiber paths and FE meshes | `plugin.ud_fiber_track` | Ichihara et al., manuscript (2026) |
 | Dictionary-based interactive segmentation (InSegt) | `plugin.insegt` | Dahl and Dahl, SCIA 2015, [doi:10.1007/978-3-319-19665-7_3](https://doi.org/10.1007/978-3-319-19665-7_3); Dahl et al., [arXiv:1809.02226](https://arxiv.org/abs/1809.02226) |
 | Fiber orientation by structure tensor analysis | `orientation`, `structure_tensor` | Jeppesen et al., Compos. Part A 149 (2021) 106541, [doi:10.1016/j.compositesa.2021.106541](https://doi.org/10.1016/j.compositesa.2021.106541) |
@@ -191,7 +191,7 @@ and the papers of the methods you use:
   title        = {A gradual kinking model for bending strengths of unidirectional and multidirectional carbon-fiber-reinforced plastics},
   author       = {Ichihara, Naruki and Nishi, Ryuji and Ueda, Masahito and Keryvin, Vincent and Mechin, Pierre Yves and Higuchi, Ryo and Yokozeki, Tomohiro},
   year         = {2026},
-  howpublished = {SSRN preprint 7747279},
+  howpublished = {SSRN preprint 7747279, under review},
   doi          = {10.2139/ssrn.7747279}
 }
 
@@ -199,7 +199,7 @@ and the papers of the methods you use:
   title        = {Near-surface kinking and the strain gradient effect on the compressive strength of unidirectional carbon fiber reinforced plastics},
   author       = {Ichihara, Naruki and Ueda, Masahito and Keryvin, Vincent and Mechin, Pierre Yves and Higuchi, Ryo and Yokozeki, Tomohiro},
   year         = {2026},
-  howpublished = {SSRN preprint 7798698},
+  howpublished = {SSRN preprint 7798698, under review},
   doi          = {10.2139/ssrn.7798698}
 }
 
