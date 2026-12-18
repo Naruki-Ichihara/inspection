@@ -10,8 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://naruki-ichihara.github.io/inspection/">Documentation</a> ·
+  <a href="https://naruki-ichihara.github.io/inspection/">Documentation</a> |
   <a href="https://github.com/Naruki-Ichihara/inspection/releases">Windows installer</a>
+</p>
+
+<p align="center">
+  <a href="https://doi.org/10.5281/zenodo.25369293"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25369293.svg" alt="DOI"/></a>
 </p>
 
 <picture>
@@ -141,6 +145,7 @@ If you use `inspection`, please cite the software (GitHub: *Cite this repository
   author  = {Ichihara, Naruki},
   version = {0.1.0},
   year    = {2026},
+  doi     = {10.5281/zenodo.25369293},
   url     = {https://github.com/Naruki-Ichihara/inspection},
   license = {MIT}
 }
@@ -152,7 +157,8 @@ and the papers of the methods you use:
 |---|---|---|
 | Compressive strength from the distribution of fiber deviation angles | `plugin.composites.compressive_strength` | Ichihara et al., Compos. Part A 210 (2026) 110136, [doi:10.1016/j.compositesa.2026.110136](https://doi.org/10.1016/j.compositesa.2026.110136); Ichihara et al., Compos. Part B 291 (2025) 112052, [doi:10.1016/j.compositesb.2024.112052](https://doi.org/10.1016/j.compositesb.2024.112052) |
 | Gradual kinking model: kink initiation in compression and bending of UD beams and laminates | `plugin.composites.gkm` | Ichihara et al., SSRN preprint 7747279 (2026), [doi:10.2139/ssrn.7747279](https://doi.org/10.2139/ssrn.7747279) |
-| Fiber tracking and mending, periodic fiber paths and FE meshes | `plugin.ud_fiber_track` | Ichihara et al., SSRN preprint 7798698 (2026), [ssrn.com/abstract=7798698](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7798698) |
+| Near-surface model: kink initiation of a UD ply under a strain gradient | `plugin.composites.nsm` | Ichihara et al., SSRN preprint 7798698 (2026), [doi:10.2139/ssrn.7798698](https://doi.org/10.2139/ssrn.7798698) |
+| Fiber tracking and mending, periodic fiber paths and FE meshes | `plugin.ud_fiber_track` | Ichihara et al., manuscript (2026) |
 | Dictionary-based interactive segmentation (InSegt) | `plugin.insegt` | Dahl and Dahl, SCIA 2015, [doi:10.1007/978-3-319-19665-7_3](https://doi.org/10.1007/978-3-319-19665-7_3); Dahl et al., [arXiv:1809.02226](https://arxiv.org/abs/1809.02226) |
 | Fiber orientation by structure tensor analysis | `orientation`, `structure_tensor` | Jeppesen et al., Compos. Part A 149 (2021) 106541, [doi:10.1016/j.compositesa.2021.106541](https://doi.org/10.1016/j.compositesa.2021.106541) |
 | Mesh generation (gmsh) | `plugin.ud_fiber_track.mesh` | Geuzaine and Remacle, Int. J. Numer. Methods Eng. 79 (2009) 1309–1331, [doi:10.1002/nme.2579](https://doi.org/10.1002/nme.2579) |
@@ -189,12 +195,19 @@ and the papers of the methods you use:
   doi          = {10.2139/ssrn.7747279}
 }
 
+@misc{ichihara2026nearsurface,
+  title        = {Near-surface kinking and the strain gradient effect on the compressive strength of unidirectional carbon fiber reinforced plastics},
+  author       = {Ichihara, Naruki and Ueda, Masahito and Keryvin, Vincent and Mechin, Pierre Yves and Higuchi, Ryo and Yokozeki, Tomohiro},
+  year         = {2026},
+  howpublished = {SSRN preprint 7798698},
+  doi          = {10.2139/ssrn.7798698}
+}
+
 @misc{ichihara2026periodic,
   title        = {X-ray tomography-based periodic three-dimensional meshes of unidirectional carbon fiber reinforced plastics},
   author       = {Ichihara, Naruki and Oshima, Sota and Takahashi, Kosuke and Higuchi, Ryo and Yokozeki, Tomohiro},
   year         = {2026},
-  howpublished = {SSRN preprint 7798698},
-  url          = {https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7798698}
+  howpublished = {Manuscript}
 }
 
 @inproceedings{dahl2015dictionary,

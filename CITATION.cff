@@ -12,6 +12,7 @@ authors:
     affiliation: "Department of Aeronautics and Astronautics, School of Engineering, The University of Tokyo"
 version: "0.1.0"
 date-released: "2026-12-18"
+doi: "10.5281/zenodo.25369293"
 license: MIT
 repository-code: "https://github.com/Naruki-Ichihara/inspection"
 url: "https://naruki-ichihara.github.io/inspection/"
