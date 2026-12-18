@@ -751,13 +751,18 @@ def close_ends(
     def inside(p) -> bool:
         return 1.0 <= p[0] <= n - 1.0 and min(p[1], p[2], h - p[1], w - p[2]) > margin
 
-    def heading(ln, k_to: float) -> np.ndarray:
-        """Where the end of ``ln`` goes by slice ``k_to``: stepped along the drift."""
-        q, k = ln[-1, 1:].copy(), ln[-1, 0]
-        while k < k_to - 0.5:
-            q = q + _shift(drift, int(np.floor(k)), q[None], common)[0]
-            k += 1.0
-        return q
+    trails: dict[int, list[np.ndarray]] = {}  # per end, its positions slice by slice
+
+    def heading(i: int, k_to: float) -> np.ndarray:
+        """Where the end of line ``i`` goes by slice ``k_to``: stepped along the drift.
+        The steps are kept, so every end is stepped once however many starts it meets."""
+        k0 = lines[i][-1, 0]
+        steps = max(0, int(np.ceil(k_to - 0.5 - k0)))
+        trail = trails.setdefault(i, [lines[i][-1, 1:].copy()])
+        while len(trail) <= steps:
+            k = k0 + (len(trail) - 1)
+            trail.append(trail[-1] + _shift(drift, int(np.floor(k)), trail[-1][None], common)[0])
+        return trail[steps]
 
     # 1. joins: inside ends to later inside starts
     ends = [i for i, ln in enumerate(lines) if inside(ln[-1])]
@@ -768,7 +773,7 @@ def close_ends(
             gap = lines[j][0, 0] - lines[i][-1, 0]
             if j == i or gap < 1.0:
                 continue
-            d = np.hypot(*(heading(lines[i], lines[j][0, 0]) - lines[j][0, 1:]))
+            d = np.hypot(*(heading(i, lines[j][0, 0]) - lines[j][0, 1:]))
             limit = max_distance + tilt * gap
             if d <= limit:
                 cands.append((d / limit, i, j))

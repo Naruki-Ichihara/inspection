@@ -337,7 +337,8 @@ OUTPUTS = ("theta", "phi", "tilt_x", "tilt_y", "angle", "anisotropy")
 (``angle``) and :func:`anisotropy`."""
 
 _EIGEN_LOCK = threading.Lock()
-_BYTES_PER_VOXEL = 100  # working memory: block, gradients, tensor (and its copy), eigen data
+_BYTES_PER_VOXEL = 100  # sizes the blocks: a block with its halo is budget / this voxels
+_WORK_PER_VOXEL = 32  # working memory per voxel of a block being computed (halo included)
 
 
 def _block_sizes(shape, halo: int, chunk_size: int | None, budget: float) -> tuple[int, ...]:
@@ -354,13 +355,26 @@ def _block_sizes(shape, halo: int, chunk_size: int | None, budget: float) -> tup
     return tuple(min(edge, n) for n in shape)
 
 
-def block_memory(sigma: float, budget: float = 1e9) -> float:
-    """Working memory of one block of :func:`analyze`, in bytes (halo included)."""
+def analysis_memory(
+    shape: tuple[int, int, int],
+    sigma: float,
+    n_maps: int,
+    chunk_size: int | None = None,
+    budget: float = 1e9,
+    workers: int = 1,
+) -> tuple[float, float, int]:
+    """Memory of :func:`analyze` on a region of bounding box ``shape``, in bytes:
+    ``(maps, block, concurrent)``, the float32 maps kept, the working memory of one block
+    (the largest, its halo included) and the blocks computed at the same time. The peak is
+    about ``maps + concurrent * block``."""
     from inspection.structure_tensor import _halo
 
     halo = _halo(sigma)
-    edge = max(16, int((budget / _BYTES_PER_VOXEL) ** (1.0 / 3.0)) - 2 * halo)
-    return (edge + 2 * halo) ** 3 * _BYTES_PER_VOXEL
+    sizes = _block_sizes(shape, halo, chunk_size, budget)
+    n_blocks = int(np.prod([-(-n // s) for n, s in zip(shape, sizes, strict=True)]))
+    block = float(np.prod([s + 2 * halo for s in sizes])) * _WORK_PER_VOXEL
+    maps = float(np.prod(shape)) * 4 * n_maps
+    return maps, block, max(1, min(int(workers), n_blocks))
 
 
 @dataclass(frozen=True)

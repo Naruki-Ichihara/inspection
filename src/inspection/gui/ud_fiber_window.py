@@ -353,8 +353,9 @@ class UdFiberWindow(SliceWindow):
         # --- views, under a banner with the check
         self.check_info = QLabel()
         self.check_info.setWordWrap(True)
-        self.check_info.setStyleSheet(
-            "font-size: 11pt; padding: 6px; background: #f4f4f4; border: 1px solid #cccccc"
+        self.check_info.setStyleSheet(  # the theme's colours: readable in light and dark
+            "font-size: 11pt; padding: 6px; background: palette(alternate-base);"
+            " border: 1px solid palette(mid)"
         )
         self.cross = ClickCanvas()
         self.overlay = self.cross.add_layer()

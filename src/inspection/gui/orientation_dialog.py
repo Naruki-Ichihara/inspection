@@ -34,8 +34,7 @@ from inspection.gui.import_dialog import available_memory
 from inspection.gui.results import ResultLayer
 from inspection.gui.state import ViewerState
 from inspection.gui.worker import ReadWorker, start_read
-from inspection.orientation import analyze, block_memory
-from inspection.structure_tensor import _halo
+from inspection.orientation import analysis_memory, analyze
 
 __all__ = ["OrientationDialog"]
 
@@ -272,23 +271,21 @@ class OrientationDialog(QDialog):
             return
         roi = self._roi()
         if roi is None:
-            n, nz_region = int(np.prod(s.shape)), s.shape[0]
+            shape = tuple(int(v) for v in s.shape)
         else:
-            b = roi.bounds(s.shape)
-            n = int(np.prod([x.stop - x.start for x in b]))
-            nz_region = b[0].stop - b[0].start
+            shape = tuple(x.stop - x.start for x in roi.bounds(s.shape))
+        n = int(np.prod(shape))
         extra = 2 if ("angle" in names and self.ref_mean.isChecked()) else 0
-        threads = self.threads.value()
-        if self.chunk.value():
-            per_block = (self.chunk.value() + 2 * _halo(sig)) * (n / max(1, nz_region)) * 100
-        else:
-            per_block = block_memory(sig, _SLAB_BUDGET)
-        need = n * 4 * (len(names) + extra) + threads * per_block
+        maps, per_block, blocks = analysis_memory(
+            shape, sig, len(names) + extra, self.chunk.value() or None, _SLAB_BUDGET,
+            self.threads.value(),
+        )  # fmt: skip
+        need = maps + blocks * per_block
         self._need = need
         free = available_memory()
         text = (
             f"Memory: about {_gb(need)} ({len(names)} map(s) of {n:,} voxels, "
-            f"plus {threads} block(s) of {_gb(per_block)} working memory)"
+            f"plus {blocks} block(s) at a time of {_gb(per_block)} working memory)"
         )
         if free is not None:
             text += f"; available {_gb(free)}"

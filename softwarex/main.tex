@@ -49,7 +49,7 @@
 
 \begin{abstract}
 %% Ca. 100 words
-X-ray computed tomography (CT) resolves the individual fibers of composite materials, but the analysis from the image to a model is split over separate tools. \insp{} is an open-source Python package that covers this analysis in one environment. The fiber orientation is computed by structure tensor analysis. Individual fibers are segmented from a few annotated slices and tracked through the volume. The tracked fibers are meshed into tetrahedral finite element meshes, with periodic sides if required. The compressive and bending strengths are predicted from the measured fiber misalignment. Every step is available in a graphical viewer and as a Python API, and the analysis is saved with its parameters for reproduction.
+X-ray computed tomography (CT) resolves the individual fibers of composite materials, but the analysis from the image to a model is split over separate tools. \insp{} is an open-source Python package that covers this analysis in one environment. The fiber orientation is computed by structure tensor analysis. Individual fibers are segmented from a few annotated slices and tracked through the volume. The tracked fibers are meshed into tetrahedral finite element meshes, with periodic sides if required. The compressive and bending strengths are predicted from the measured fiber misalignment. Every step is available in a graphical viewer and as a Python API, and the analysis is saved with its parameters for reproduction. The source code is openly available at \url{https://github.com/Naruki-Ichihara/inspection} under the MIT License.
 \end{abstract}
 
 \begin{keyword}
@@ -71,7 +71,7 @@ X-ray computed tomography \sep Fiber orientation \sep Fiber tracking \sep Finite
 \hline
 \textbf{Nr.} & \textbf{Code metadata description} & \textbf{Please fill in this column} \\
 \hline
-C1 & Current code version & v0.0.4 \\
+C1 & Current code version & v0.1.0 \\
 \hline
 C2 & Permanent GitHub link to code/repository used for this code version & \url{https://github.com/Naruki-Ichihara/inspection} \\
 \hline
@@ -104,7 +104,7 @@ The analysis of a CT image of a composite consists of several steps. The fiber o
 
 The structure of the fiber arrangement also has to be kept in the model. The fibers are wavy, they touch each other, and resin-rich regions are present. These features affect the mechanical behavior~\cite{budianskyCompressiveFailureFibre1993,bikosSimulatingRealFRP2026a}. Microscale models are often analyzed with periodic boundary conditions, which require a mesh whose fiber arrangement repeats across opposite sides~\cite{higuchiHighfidelityComputationalMicromechanics2024}. The fiber arrangement measured by CT does not repeat. A tool that turns the measured fiber paths into a periodic mesh has not been available.
 
-\insp{} is an open-source Python package that covers these steps in one environment. CT images are read, the fiber orientation is computed, and individual fibers are segmented and tracked. FE meshes of the tracked fibers are generated, with periodic sides if required. The compressive strength is predicted from the measured misalignment~\cite{ichiharaEstimationAxialCompressive2026,mechinEstimationCompressiveStrength2025}. Every step is available both in a graphical viewer and as a Python API. The settings and the annotations of each run are stored with its results, and a run can be reopened, changed and repeated.
+\insp{} is an open-source Python package that covers these steps in one environment. CT images are read, the fiber orientation is computed, and individual fibers are segmented and tracked. FE meshes of the tracked fibers are generated, with periodic sides if required. The compressive strength is predicted from the measured misalignment~\cite{ichiharaEstimationAxialCompressive2026,mechinEstimationCompressiveStrength2025}. Every step is available both in a graphical viewer and as a Python API. The settings and the annotations of each run are stored with its results, and a run can be reopened, changed and repeated. The source code is published at \url{https://github.com/Naruki-Ichihara/inspection} under the MIT License, together with a Windows installer of the viewer and the documentation.
 
 Two groups of users are addressed. Experimental researchers characterize CT images in the viewer without programming. Modelers script the same steps through the API and pass the meshes to their FE solvers. The periodic meshes have been used in microscale FE analyses of compressive failure~\cite{ichiharaXrayTomographybasedPeriodic2026}.
 
@@ -140,7 +140,7 @@ A session is saved as a scene file (\texttt{.inscene}). A scene is a zip archive
 
 \textit{Fiber tracking.} The \texttt{ud\_fiber\_track} plugin tracks continuous fibers along $z$ from their cross-sections. The position of a fiber in the next slice is predicted from the orientation result and matched to a cross-section. Broken tracks are bridged, extended and filled, and runs that deviate from the local orientation are redrawn. Each fiber is fitted by a B\'ezier curve. Points added only to connect a fiber are marked as inferred. The tracking and the mending of the fiber paths are detailed in~\cite{ichiharaXrayTomographybasedPeriodic2026}.
 
-\textit{FE meshes.} The tracked fibers are meshed with gmsh~\cite{geuzaineGmsh3DFinite2009} into conforming tetrahedral meshes of fibers and matrix. The element size is graded from the narrow gaps between fibers to the resin-rich regions. A minimum layer of matrix is kept between fibers; fibers closer than that are shifted apart or reduced in diameter. For a periodic mesh, the opposite sides of the region in $x$ and $y$ are joined. The smooth part of the fiber motion is made continuous across the sides by a Helmholtz filter solved on the periodic and on the open region, and the fibers near the sides are moved by the difference. The waviness of each fiber is kept. The correction of the fiber paths and the generation of the periodic mesh are detailed in~\cite{ichiharaXrayTomographybasedPeriodic2026}. The mesh is exported with the material, the fiber and the local fiber direction of each element.
+\textit{FE meshes.} The tracked fibers are meshed with gmsh~\cite{geuzaineGmsh3DFinite2009} into conforming tetrahedral meshes of fibers and matrix. The element size is graded from the narrow gaps between fibers to the resin-rich regions. A minimum layer of matrix is kept between fibers; fibers closer than that are shifted apart or reduced in diameter. For a periodic mesh, the fiber paths are made to repeat across the opposite sides of the region in $x$ and $y$ without adding artificial fibers. The fibers near the sides are moved, fibers too close to each other across the sides are moved apart, and the meshes of opposite faces are matched. The waviness of each fiber is kept. The correction of the fiber paths and the generation of the periodic mesh are detailed in~\cite{ichiharaXrayTomographybasedPeriodic2026}. The mesh is exported with the material, the fiber and the local fiber direction of each element.
 
 \textit{Strength models.} The \texttt{composites} plugin stores the properties of the fiber, the matrix and the ply, including a Ramberg--Osgood shear law, in YAML files. Three carbon fiber/epoxy systems are bundled, and user materials are added in the viewer. The elastic properties of a ply are obtained by homogenization. Two models predict the compressive strength from the measured misalignment. In the first model~\cite{ichiharaHighAxialCompressive2025,ichiharaEstimationAxialCompressive2026}, the fibers are grouped by their initial misalignment. The kinking stress--strain response of each group is computed from the shear law, and the responses are summed under the same strain with the weights of the measured angle distribution. The peak of the sum is the compressive strength. The second model, the gradual kinking model~\cite{ichiharaGradualKinkingModel2026}, predicts kink initiation in uniform compression and in bending of unidirectional beams and laminates. The fiber rotation is solved through the thickness at every load. Kinking initiates when the lowest eigenvalue of a one-dimensional eigenvalue problem through the thickness reaches zero, and the critical mode length is the first to become unstable. The stress, the fiber rotation and the kink mode through the thickness and the moment--curvature curve are returned.
 
@@ -177,23 +177,28 @@ b = gkm.bend(m, phi0, layup=plies + plies[::-1])        # [0/90]4s
 # s.strength, s.stress, s.strain; b.depth, b.stress, b.curvature, b.moment
 \end{lstlisting}
 
-Listing~\ref{lst:scene} continues from a scene saved in the viewer. The fiber cross-sections found by InSegt are read from the scene with \texttt{zipfile} and \texttt{numpy}, and the fibers are tracked and meshed with periodic sides. Both listings are included as runnable scripts in the \texttt{examples} folder of the repository; without input data, they run on a synthetic volume.
+Listing~\ref{lst:scene} continues from a scene saved in the viewer. The fiber cross-sections found by InSegt and the orientation result are read from the scene with \texttt{zipfile} and \texttt{numpy}. The fibers are tracked with the orientation result as the prediction of their positions and meshed with periodic sides. Both listings are included as runnable scripts in the \texttt{examples} folder of the repository; without input data, they run on a synthetic volume.
 
 \begin{lstlisting}[float=tbp,caption={Tracking and a periodic FE mesh from a result stored in a scene.},label=lst:scene]
 import io, json, zipfile
 import numpy as np
 from inspection.plugin.ud_fiber_track import pipeline
 from inspection.plugin.ud_fiber_track.mesh import fibre_mesh
+from inspection.plugin.ud_fiber_track.tracking import drift_from_angles
+
+def read(z, scene, name):
+    entry = next(r for r in scene["results"] if r["name"].startswith(name))
+    result = np.load(io.BytesIO(z.read(entry["file"])))
+    return result, json.loads(str(result["meta"]))  # arrays; parameters, region
 
 with zipfile.ZipFile("specimen.inscene") as z:
     scene = json.loads(z.read("scene.json"))
-    entry = next(r for r in scene["results"]
-                 if r["name"].startswith("InSegt cross-sections"))
-    result = np.load(io.BytesIO(z.read(entry["file"])))
-    objects = result["labels"]                          # (z, y, x) over the region
-    meta = json.loads(str(result["meta"]))              # parameters, region
+    sections, meta = read(z, scene, "InSegt cross-sections")
+    o, o_meta = read(z, scene, "Orientation")
+offset = [c[0] - m[0] for c, m in zip(meta["bounds"], o_meta["bounds"])]
+drift = drift_from_angles(o["map_theta"], o["map_phi"], 0, offset)
 
-fibres = pipeline.run(objects, pipeline.Settings(diameter=10))
+fibres = pipeline.run(sections["labels"], pipeline.Settings(diameter=10), drift)
 mesh = fibre_mesh(fibres.centres, fibres.offsets, fibres.shape, diameter=10,
                   min_diameter=8, spacing=scene["spacing"], periodic=True)
 mesh.save_vtu("roi.vtu")
@@ -220,12 +225,25 @@ The angle map of Fig.~\ref{fig:example}b was then used to predict the strength (
 \label{fig:strength}
 \end{figure}
 
+The wall time of the analysis was measured on a desktop PC (Intel Core Ultra 9 285K, 24 cores, 64~GB of memory, Windows~11 Pro, Python~3.14, NumPy~2.4, Numba~0.65, gmsh~4.15). Three regions of $80 \times 80$, $80 \times 320$ and $80 \times 1280$ voxels in the cross-section, all 400 slices long, were taken in the same ply around the region of Fig.~\ref{fig:example} (S, M and L in Fig.~\ref{fig:walltime}a). The steps from the orientation to the fiber paths were run with the settings of Fig.~\ref{fig:example} on all 24 threads. The reading of the CT image is not included. The median of five runs is reported; the first run, which includes the compilation by Numba, was excluded. The regions contained 49, 189 and 684 fibers (Fig.~\ref{fig:walltime}b), and their analysis took 6, 11 and 34~s (Fig.~\ref{fig:walltime}c). The wall time grew less than in proportion to the volume (Fig.~\ref{fig:walltime}d). InSegt took the largest share in the smaller regions, and the tracking and the mending of the fiber paths in the largest one. The script of the measurement is included in the \texttt{examples} folder of the repository.
+
+The generation of the FE mesh takes longer than all the steps before it. A periodic mesh of region~S with the element sizes of Fig.~\ref{fig:example} had 2.5 million tetrahedra and was generated in 126~s. Most of the time was spent by gmsh: 95~s in meshing the volume and 26~s in cutting the box by the fiber solids. Elements four times longer along the fibers reduced the mesh to 0.64 million tetrahedra and the time to 62~s. The number of elements grows in proportion to the volume, and region~M would need about 10 million tetrahedra. On this PC, meshes of more than about 2.5 million tetrahedra could not be generated because of the memory required by gmsh. The size of a region to be meshed is thus limited by gmsh rather than by the steps of \insp{}.
+
+The quality of the elements was evaluated by the $\gamma$ measure of gmsh, the ratio of the inscribed to the circumscribed radius normalized to one for a regular tetrahedron. In the mesh of region~S, 287 of the 2.5 million tetrahedra had a quality below 0.1, and the lowest was $3 \times 10^{-5}$. In the mesh of Fig.~\ref{fig:example}, 24 tetrahedra were below 0.1, and the lowest was 0.003. Such elements are few, but a single degenerate element can slow down or stop an FE analysis. The Netgen optimizer of gmsh can be enabled in \insp{} to improve them, at an additional cost of time.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_walltime.pdf}
+\caption{Wall time of the analysis from the CT image to the fiber paths for three regions of different size. (a) Regions S, M and L in the CT image of the 0\textdegree{} ply. (b) Fiber paths of the three regions colored by the angle to the mean fiber direction. (c) Wall time of each step; the totals are given above the bars. (d) Wall time against the number of voxels in the region; the dashed line is proportional to the volume.}
+\label{fig:walltime}
+\end{figure}
+
 \section{Impact}
 \label{sec:impact}
 
 The measured misalignment is used directly in the strength models. The three-dimensional deviation angles predict the compressive strength more closely than the angles projected onto a plane~\cite{ichiharaEstimationAxialCompressive2026}. In \insp{}, the distribution of the deviation angles in any region of a CT image is obtained in the viewer and passed to the strength model in the same session. The effect of the local misalignment on the strength can thus be mapped over a specimen, region by region. The gradual kinking model adds the stacking sequence and the strain gradient to the prediction~\cite{ichiharaGradualKinkingModel2026}. The bending strength of a laminate is predicted from the misalignment measured on the same specimen.
 
-Periodic FE meshes of measured fiber arrangements were not available before. Microscale models with periodic boundary conditions have been built from idealized or artificially extended arrangements~\cite{higuchiHighfidelityComputationalMicromechanics2024}. \insp{} generates them from the tracked fiber paths of a real specimen, with the waviness and the contacts of the fibers kept. The meshes enable the compressive failure of a measured microstructure to be analyzed and compared with that of an idealized one~\cite{ichiharaXrayTomographybasedPeriodic2026}.
+To the author's knowledge, no open-source tool generates periodic FE meshes directly from individually tracked fiber paths while preserving their waviness. Microscale models with periodic boundary conditions have been built from idealized or artificially extended arrangements~\cite{higuchiHighfidelityComputationalMicromechanics2024}. \insp{} generates them from the tracked fiber paths of a real specimen, with the waviness and the contacts of the fibers kept. The meshes enable the compressive failure of a measured microstructure to be analyzed and compared with that of an idealized one~\cite{ichiharaXrayTomographybasedPeriodic2026}.
 
 The analysis is reproducible. The scene file records the volume, the regions, the parameters and the annotations of every step from the CT image to the mesh and the strength. A scene can be shared with co-workers and reviewers, reopened, changed and applied again. The results in a scene are plain NumPy arrays and JSON, which are read without \insp{}.
 
@@ -257,9 +275,9 @@ relationships that could have appeared to influence the work reported in this pa
 \hline
 \textbf{Nr.} & \textbf{(Executable) software metadata description} & \textbf{Please fill in this column} \\
 \hline
-S1 & Current software version & v0.0.4 \\
+S1 & Current software version & v0.1.0 \\
 \hline
-S2 & Permanent link to executables of this version & \url{https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.0.4} (\texttt{inspection-setup-0.0.4.exe}) \\
+S2 & Permanent link to executables of this version & \url{https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.0} (\texttt{inspection-setup-0.1.0.exe}) \\
 \hline
 S3 & Legal Software License & MIT License; the bundled gmsh is distributed under the GNU GPL \\
 \hline
