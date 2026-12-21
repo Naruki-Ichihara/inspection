@@ -6,6 +6,7 @@ const sidebars = {
     'intro',
     'installation',
     'coordinates',
+    'viewer',
     {
       type: 'category',
       label: 'Image analysis',
