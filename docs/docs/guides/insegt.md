@@ -121,6 +121,8 @@ radius of the centre disks 0.2 and the smallest distance between peaks 0.5.
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → InSegt](../gui/insegt).
+
 Analysis → Segmentation → InSegt opens the plugin in its own window. Choose a region and
 the plane of its slices (normal to the region's axis by default, or to z, y or x), name
 the classes (click a colour to change it, double-click a name to rename it), paint by

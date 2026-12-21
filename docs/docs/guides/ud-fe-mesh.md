@@ -157,6 +157,8 @@ gmsh's own optimiser only.
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → FE mesh](../gui/mesh).
+
 Analysis → **UD fiber tracking** → **Generate FE mesh** (Ctrl+Shift+E) opens its own
 window. It needs gmsh.
 

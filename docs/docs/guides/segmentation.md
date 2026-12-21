@@ -55,6 +55,8 @@ segmentation), `split_at_peaks` gives one object per peak; see [InSegt](insegt).
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → Otsu](../gui/otsu).
+
 Analysis → Segmentation → Otsu opens a window on one region, sliced normal to its axis or
 to any of z, y and x: the phase (bright fibers or
 dark voids), the threshold (Otsu's threshold of the region, from evenly spaced slices, or

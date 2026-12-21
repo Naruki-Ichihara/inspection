@@ -75,4 +75,4 @@ In the viewer, the **Material** tab of Analysis → Composites shows every prope
 its unit, provenance and source, and the shear law. Bundled materials are read-only:
 **New from this...** copies the material shown under a new name to edit. **Edit**
 changes a user material, **Save** writes it (a material that fails the check is not
-saved, and the reason is shown), **Revert** drops the changes and **Delete** removes it.
+saved, and the reason is shown), **Revert** drops the changes and **Delete** removes it. See [GUI → Composites](../gui/composites#material).

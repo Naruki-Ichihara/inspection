@@ -140,6 +140,8 @@ diameter, one label per fiber.
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → Fiber tracking](../gui/tracking).
+
 Analysis → **UD fiber tracking** → **Track** (Ctrl+Shift+F) opens its own window.
 
 - **Inputs**

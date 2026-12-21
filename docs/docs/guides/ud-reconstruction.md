@@ -30,6 +30,8 @@ Voxels are taken as cubes.
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → Fiber tracking](../gui/tracking#reconstruct-binarized-image).
+
 Analysis → **UD fiber tracking** → **Reconstruct binarized image** (Ctrl+Shift+R) opens
 another window.
 

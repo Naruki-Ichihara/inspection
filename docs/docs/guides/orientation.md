@@ -94,6 +94,8 @@ sized to `memory_budget`, or slabs of `chunk_size` slices along z.
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → Orientation](../gui/orientation).
+
 Analysis → **Orientation** (Ctrl+Shift+O) runs `analyze` on a region: choose the
 **Region**, the **Scale σ**, the **Outputs** and the **Reference of the angle map**; under
 **Advanced**, the **Boundary**, **Blocks** and **Threads**. **Run** computes in the

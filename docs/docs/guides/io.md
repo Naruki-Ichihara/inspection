@@ -56,9 +56,11 @@ vertically against an image viewer; rotate 180 degrees about X in ParaView to ma
 
 ## In the viewer
 
+Step by step, with screenshots: [GUI → Reading images](../gui/import).
+
 - **File → Import images** (Ctrl+I): a folder of slices or one multi-page TIFF, with
   the slice range, the crop and the voxel size. DICOM slices are read as a folder of
-  slices with the pattern `*.dcm`. See [Using the viewer](../viewer#reading-the-images).
+  slices with the pattern `*.dcm`. See [Reading images](../gui/import).
 - **Export → Slices as TIFF** (Ctrl+E): slices of the volume as TIFF images, with the
   results shown.
 - **Export → Selected result** and **File → Import results**: one result of the Results
