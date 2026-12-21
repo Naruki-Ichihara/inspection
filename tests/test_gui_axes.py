@@ -93,3 +93,20 @@ def test_axes_in_memory_without_source(window, monkeypatch):
     np.testing.assert_array_equal(window.state.volume, t.apply(VOL))
     assert window.state.spacing == (1.0, 3.0, 2.0)
     assert window.source is None
+
+
+def test_axes_in_memory_short_of_memory_keeps_the_regions(window, monkeypatch):
+    import inspection.gui.main_window as mw
+    from inspection.roi import Box
+
+    window.set_volume(VOL, (3.0, 2.0, 1.0))
+    window.state.rois.append(Box("b", z=(0, 9), y=(0, 11), x=(0, 13)))
+    window.state.roi_visible.append(True)
+    window.state.roi_colors.append("#E69F00")
+    messages = []
+    monkeypatch.setattr(mw, "available_memory", lambda: 0)
+    monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a: messages.append(a[2]))
+    _accept_with(monkeypatch, AxisTransform.swap(0, 2))
+    window.edit_axes()
+    assert messages and "Not enough memory" in messages[0]
+    assert window.state.volume is VOL and len(window.state.rois) == 1

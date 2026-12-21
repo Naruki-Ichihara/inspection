@@ -138,6 +138,14 @@ def test_orientation_and_vf_check(setup, qtbot):
     uw._hovered(12.0, 12.0)
     assert "Vf segmentation" in uw.readout.text()
     assert not uw.vf_item.pixmap().isNull()
+    # saved with the run and restored by Edit
+    with qtbot.waitSignal(uw.resultReady, timeout=30000):
+        uw.save()
+    fibres = w.state.results[-1]
+    assert fibres.params["vf_check"] == "Otsu · box"
+    uw.vf_source.setCurrentIndex(0)
+    assert uw.edit(fibres) == ""
+    assert uw.vf_source.currentIndex() == 1 and uw.vf_binary is not None
 
 
 def test_enforce_connection(setup, qtbot, tmp_path):

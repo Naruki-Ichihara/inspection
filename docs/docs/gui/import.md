@@ -31,11 +31,14 @@ current slice. The data type is kept as stored; nothing is rescaled
 ([Reading and writing](../guides/io)).
 
 :::caution
-The volume shown is released when the reading starts, so that two volumes are never held
-at once. The regions and results of the session are cleared with it: save them first
-with **Export → Scene** if they are needed. A reading that is stopped or fails leaves the
-viewer empty.
+The regions and results of the session are cleared when the new volume is shown: save
+them first with **Export → Scene** if they are needed.
 :::
+
+The volume shown stays until the new one is read, so a reading that is stopped or fails
+leaves the session as it was. If the memory cannot hold both, the volume shown is released
+when the reading starts instead; a reading that is then stopped or fails says so and
+leaves the viewer empty. **File → Import scene** does the same.
 
 The source, the pattern and the voxel size are remembered for the next import; the range
 is not.

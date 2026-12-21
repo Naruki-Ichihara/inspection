@@ -78,8 +78,8 @@ When a setting changes after a run, the banner asks to run again.
 centre lines in 3D, and the fibers as disks of the diameter in the slices. The tracking is
 shown in the window first and saved only with this button.
 
-[Edit](results#edit-run-again) restores the inputs and settings; run again to see the
-paths. The Vf check is not restored.
+[Edit](results#edit-run-again) restores the inputs, including the Vf check, and the
+settings; run again to see the paths.
 
 ## Reconstruct binarized image
 

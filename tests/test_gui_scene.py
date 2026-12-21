@@ -90,3 +90,19 @@ def test_not_a_scene(window, tmp_path, monkeypatch):
         load_scene(tmp_path / "y.inscene")
     with pytest.raises(ValueError):  # nothing to save
         save_scene(tmp_path / "z", ViewerState())
+
+
+def test_failed_import_keeps_the_session(window, tmp_path, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: None)
+    volume = window.state.volume
+    (tmp_path / "x.inscene").write_bytes(b"not a zip")
+    window.import_scene(str(tmp_path / "x.inscene"))
+    assert window.state.volume is volume
+    assert len(window.state.results) == 3 and len(window.state.rois) == 1
+
+
+def test_import_forgets_the_source_images(window, tmp_path):
+    path = save_scene(tmp_path / "a", window.state)
+    window.source = object()  # as if read from images earlier
+    window.import_scene(str(path))
+    assert window.source is None  # Edit → Axes then works on the scene's volume

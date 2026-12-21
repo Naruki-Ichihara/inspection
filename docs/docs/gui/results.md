@@ -95,7 +95,8 @@ The camera, the layout, the theme and the settings of open tool windows are not 
 The volume can be compressed: the file is smaller but slower to save and open. The scene
 is written to a temporary file first, so an interrupted save leaves the old one intact.
 
-**File → Import scene...** (Ctrl+O) opens a scene, replacing the session. Results that
+**File → Import scene...** (Ctrl+O) opens a scene, replacing the session. A file that
+cannot be read leaves the session as it was, unless the memory could not hold both. Results that
 need a plugin that is not installed are left out and listed.
 
 A scene is a zip archive of NumPy arrays and JSON and can be read without `inspection`;

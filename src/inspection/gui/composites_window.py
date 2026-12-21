@@ -803,9 +803,7 @@ class BendingTab(QWidget):
         self.layup.setMaximumHeight(140)
         add_ply, del_ply = QPushButton("Add ply"), QPushButton("Remove ply")
         add_ply.clicked.connect(lambda: self.layup.insertRow(self.layup.rowCount()))
-        del_ply.clicked.connect(
-            lambda: self.layup.removeRow(max(self.layup.currentRow(), self.layup.rowCount() - 1))
-        )
+        del_ply.clicked.connect(self._remove_ply)
         self.kappa = _spin(1e-5, 10.0, 0.01, 5, " 1/mm")
         self.kappa_ue = QLabel()
         self.kappa.valueChanged.connect(lambda v: self.kappa_ue.setText(f"= {v * 1e6:,.0f} µε/mm"))
@@ -913,6 +911,14 @@ class BendingTab(QWidget):
         self.plot.redraw()
 
     # --- inputs -------------------------------------------------------------------------
+
+    def _remove_ply(self) -> None:
+        """Remove ply: the selected row, or the last when none is selected."""
+        row = self.layup.currentRow()
+        if row < 0:
+            row = self.layup.rowCount() - 1
+        if row >= 0:
+            self.layup.removeRow(row)
 
     def _modes(self) -> None:
         thick = self.by_thickness.isChecked()

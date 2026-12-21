@@ -304,7 +304,9 @@ class ImportDialog(QDialog):
     Parameters
     ----------
     before_read
-        Called just before reading starts, e.g. to free the volume currently shown.
+        Called with the bytes of the volume just before reading starts, e.g. to free the
+        volume currently shown; it returns True if it freed it (a failed or stopped read
+        then says so).
     """
 
     def __init__(self, parent: QWidget | None = None, before_read=None):
@@ -312,6 +314,7 @@ class ImportDialog(QDialog):
         self.setWindowTitle("Import images")
         self.setModal(True)
         self.before_read = before_read
+        self._released = False
         self.source: SourceInfo | None = None
         self.volume: np.ndarray | None = None
         self.spacing: tuple[float, float, float] | None = None
@@ -630,8 +633,9 @@ class ImportDialog(QDialog):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self._remember()
+        self._released = False
         if self.before_read is not None:
-            self.before_read()
+            self._released = bool(self.before_read(settings.nbytes))
         self._set_busy(True)
         self.progress.setRange(0, settings.z[1] - settings.z[0])
         self.progress.setValue(0)
@@ -670,11 +674,16 @@ class ImportDialog(QDialog):
     def _failed(self, message: str) -> None:
         self._wait()
         self._set_busy(False)
-        QMessageBox.critical(self, "Import images", message)
+        QMessageBox.critical(self, "Import images", message + self._released_note())
 
     def _stopped(self) -> None:
         self._wait()
         self._set_busy(False)
+        if self._released:
+            QMessageBox.information(self, "Import images", "Stopped." + self._released_note())
+
+    def _released_note(self) -> str:
+        return "\n\nThe volume shown was released to make room for this one." if self._released else ""
 
     def _cancel(self) -> None:
         if self._reader is not None:

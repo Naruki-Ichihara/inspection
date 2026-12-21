@@ -608,6 +608,15 @@ class UdFiberWindow(SliceWindow):
             self.orientation.setCurrentIndex(max(j, 0))
         else:
             self.orientation.setCurrentIndex(0)
+        if p.get("vf_check"):
+            j = self._find(
+                self.vf_source, p.get("vf_check_run"), p.get("vf_check_part", 0), p["vf_check"]
+            )
+            if j < 0:
+                notes.append(f"Its Vf check, {p['vf_check']}, is gone.")
+            self.vf_source.setCurrentIndex(max(j, 0))
+        else:
+            self.vf_source.setCurrentIndex(0)
         self._clear_result()
         self._enable()
         return " ".join(notes)
@@ -857,6 +866,7 @@ class UdFiberWindow(SliceWindow):
         last = r.centres[r.offsets[1:] - 1, 0]
         length = last - first + 1
         guide = self.orientation.currentData()
+        check = self.vf_source.currentData()
         summary = (
             f"UD fibres along z from {layer.name}"
             + (f", guided by {guide.name}" if guide is not None else "")
@@ -881,6 +891,9 @@ class UdFiberWindow(SliceWindow):
                     "orientation": None if guide is None else guide.name,
                     "orientation_run": None if guide is None else guide.params.get("run"),
                     "orientation_made": None if guide is None else guide.params.get("made"),
+                    "vf_check": None if check is None else check.name,
+                    "vf_check_run": None if check is None else check.params.get("run"),
+                    "vf_check_part": None if check is None else check.params.get("part", 0),
                     **self._tags("ud_fibres"),
                     "part": 0,
                     "parts": 1,

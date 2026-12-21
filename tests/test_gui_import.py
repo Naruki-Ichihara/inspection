@@ -113,23 +113,65 @@ def test_reader_stops_between_slices(qtbot, sequence):
     assert seen == [1, 2, 3]
 
 
-def test_main_window_import_releases_old_volume(qtbot, sequence, volume, monkeypatch):
-    from inspection.gui.main_window import MainWindow
+def _import_with(window, monkeypatch, free, volume, accept=True):
+    """File → Import images with ``free`` bytes of memory: the dialog asks to make room,
+    then accepts ``volume`` or is stopped. What the window held while reading."""
+    import inspection.gui.main_window as mw
 
-    window = MainWindow(off_screen=True)
-    qtbot.addWidget(window)
-    window.set_volume(np.zeros((3, 4, 5), np.uint8))
+    monkeypatch.setattr(mw, "available_memory", lambda: free)
     held = []
 
     def fake_exec(self):
-        self.before_read()
-        held.append(window.state.volume)
+        released = self.before_read(volume.nbytes)
+        held.append((released, window.state.volume is not None))
+        if not accept:
+            return ImportDialog.DialogCode.Rejected
         self.volume, self.spacing = volume, (1.0, 0.5, 0.5)
         return ImportDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ImportDialog, "exec", fake_exec)
     window.import_images()
-    assert held == [None]  # nothing shown while reading
+    return held
+
+
+def _window_with_a_region(qtbot):
+    from inspection.gui.main_window import MainWindow
+    from inspection.roi import Box
+
+    window = MainWindow(off_screen=True)
+    qtbot.addWidget(window)
+    window.set_volume(np.zeros((3, 4, 5), np.uint8))
+    window.state.rois.append(Box("b", z=(0, 3), y=(0, 4), x=(0, 5)))
+    window.state.roi_visible.append(True)
+    window.state.roi_colors.append("#E69F00")
+    return window
+
+
+def test_main_window_import_releases_old_volume_when_memory_is_short(
+    qtbot, volume, monkeypatch
+):
+    window = _window_with_a_region(qtbot)
+    held = _import_with(window, monkeypatch, 0, volume)
+    assert held == [(True, False)]  # nothing shown while reading
     assert window.state.volume is volume
     assert window.state.spacing == (1.0, 0.5, 0.5)
+    assert window.state.rois == []
+    window.close()
+
+
+def test_main_window_import_keeps_old_volume_when_memory_allows(qtbot, volume, monkeypatch):
+    window = _window_with_a_region(qtbot)
+    held = _import_with(window, monkeypatch, 10**12, volume)
+    assert held == [(False, True)]
+    assert window.state.volume is volume
+    assert window.state.rois == []  # new images: the regions do not carry over
+    window.close()
+
+
+def test_main_window_stopped_import_keeps_the_session(qtbot, volume, monkeypatch):
+    window = _window_with_a_region(qtbot)
+    old = window.state.volume
+    held = _import_with(window, monkeypatch, 10**12, volume, accept=False)
+    assert held == [(False, True)]
+    assert window.state.volume is old and len(window.state.rois) == 1
     window.close()

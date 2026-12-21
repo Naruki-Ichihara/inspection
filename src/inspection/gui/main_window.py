@@ -41,7 +41,7 @@ from inspection.gui.results import MapImage, MeshLayer, ObjectLayer, line_polyda
 from inspection.gui.roi_overlay import lines_2d, lines_3d
 from inspection.gui.runs import TOOLS, new_run, place, tool_of
 from inspection.gui.scene_io import SUFFIX as SCENE_SUFFIX
-from inspection.gui.scene_io import load_scene, save_scene
+from inspection.gui.scene_io import load_scene, save_scene, scene_volume_nbytes
 from inspection.gui.settings import AppSettings, SettingsDialog
 from inspection.gui.state import ViewerState, auto_window
 from inspection.gui.theme import THEMES, apply_theme
@@ -848,17 +848,22 @@ class MainWindow(QMainWindow):
         if not path:
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        released = False
         try:
-            self.clear_volume()  # free the old volume before reading the new one
-            self.state.clear_rois()
-            self.state.clear_results()
+            # free the old volume first only if the memory cannot hold both
+            released = self._release_for(scene_volume_nbytes(path))
             scene = load_scene(path)
         except (OSError, ValueError, KeyError) as exc:
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Import", f"{Path(path).name}: {exc}")
+            note = "\n\nThe volume shown was released to make room for it." if released else ""
+            QMessageBox.warning(self, "Import", f"{Path(path).name}: {exc}{note}")
             return
         try:
+            self.state.clear_rois()
+            self.state.clear_results()
+            self._open_polygon = None
             self.set_volume(scene.volume, scene.spacing)
+            self.source = None  # not read from images: Edit → Axes works in memory
             s = self.state
             s.window = tuple(scene.window)
             s.slices = [min(max(0, int(k)), n - 1) for k, n in zip(scene.slices, s.shape,
@@ -1005,6 +1010,7 @@ class MainWindow(QMainWindow):
         for view in self.views2d:
             view.set_image(None)
         self.state.volume = None
+        self.source = None
         self.view3d.reload()
         self.panel.sync()
         self.roi_panel.sync()
@@ -1017,10 +1023,11 @@ class MainWindow(QMainWindow):
     def import_images(self) -> None:
         """File → Import images: the import dialog, then show what it read.
 
-        The volume shown is released when reading starts, so that a large volume is never
-        held twice.
+        The volume shown is released when reading starts if the memory cannot hold both,
+        so that a large volume is never held twice; otherwise it is kept until the new one
+        is read.
         """
-        dialog = ImportDialog(self, before_read=self.clear_volume)
+        dialog = ImportDialog(self, before_read=self._release_for)
         accepted = dialog.exec() == ImportDialog.DialogCode.Accepted
         volume, spacing, settings = dialog.volume, dialog.spacing, dialog.import_settings
         # the dialog is a child of this window: drop its reference to the volume and delete
@@ -1028,8 +1035,24 @@ class MainWindow(QMainWindow):
         dialog.volume = None
         dialog.deleteLater()
         if accepted and volume is not None:
-            self.source = settings
+            # new images: the regions and results of the old ones do not carry over
+            self.state.clear_rois()
+            self.state.clear_results()
+            self._open_polygon = None
             self.set_volume(volume, spacing)
+            self.source = settings
+
+    def _release_for(self, nbytes: int) -> bool:
+        """Release the volume shown if the memory cannot also hold ``nbytes`` more (or is
+        not known); True if it was released. A volume kept stays shown if the new one
+        fails to read or its reading is stopped."""
+        if self.state.volume is None:
+            return False
+        free = available_memory()
+        if free is not None and nbytes <= 0.9 * free:
+            return False
+        self.clear_volume()
+        return True
 
     def edit_settings(self) -> None:
         """Edit → Settings."""
@@ -1067,6 +1090,13 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()  # frees its preview copy and its VTK window
         if not accepted or step.is_identity:
             return
+        if self.source is None:
+            free = available_memory()
+            if free is not None and self.state.volume.nbytes > 0.9 * free:
+                QMessageBox.warning(
+                    self, "Axes", "Not enough memory for a second copy of the volume."
+                )
+                return
         # regions are in voxels of the current orientation: drop them, even when the
         # shape happens to stay the same
         self.state.clear_rois()
@@ -1077,10 +1107,6 @@ class MainWindow(QMainWindow):
         if self.source is not None:
             settings = replace(self.source, transform=self.source.transform.then(step))
             self._read_again(settings, window)
-            return
-        free = available_memory()
-        if free is not None and self.state.volume.nbytes > 0.9 * free:
-            QMessageBox.warning(self, "Axes", "Not enough memory for a second copy of the volume.")
             return
         volume = np.ascontiguousarray(step.apply(self.state.volume))
         spacing = step.spacing(self.state.spacing)

@@ -143,7 +143,7 @@ If you use `inspection`, please cite the software (GitHub: *Cite this repository
 @software{ichiharaInspection,
   title   = {inspection: X-ray CT analysis of fiber-reinforced composites},
   author  = {Ichihara, Naruki},
-  version = {0.1.0},
+  version = {0.1.1},
   year    = {2026},
   doi     = {10.5281/zenodo.25369293},
   url     = {https://github.com/Naruki-Ichihara/inspection},

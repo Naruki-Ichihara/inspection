@@ -126,3 +126,15 @@ def test_composites_helpers():
     np.testing.assert_allclose(d.T, [[1, 0, 0], [0, 1, 0]], atol=1e-7)
     assert misalignment_std(np.array([1.0, 3.0, np.nan])) == pytest.approx(1.0)
     assert 0.2 <= seed_thickness(0.01, -0.0125) <= 20.0
+
+
+def test_remove_ply_removes_the_selected_row(window):
+    bt = window.composites().bending_tab
+    layup = bt.layup
+    assert layup.rowCount() == 3
+    layup.setCurrentCell(0, 0)
+    bt._remove_ply()
+    assert layup.rowCount() == 2 and layup.item(0, 0).text() == "90"
+    layup.setCurrentCell(-1, -1)
+    bt._remove_ply()  # nothing selected: the last row
+    assert layup.rowCount() == 1 and layup.item(0, 0).text() == "90"

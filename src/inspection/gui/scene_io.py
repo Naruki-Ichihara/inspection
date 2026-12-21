@@ -114,6 +114,16 @@ def save_scene(
     return path
 
 
+def scene_volume_nbytes(path: str | Path) -> int:
+    """Bytes of the volume of a scene once read (its uncompressed ``volume.npy``), without
+    reading it; 0 if the file is not a scene."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return int(zf.getinfo("volume.npy").file_size)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return 0
+
+
 def load_scene(path: str | Path, progress: Callable[[int, int], None] | None = None) -> Scene:
     """Read a scene written by :func:`save_scene`.
 
