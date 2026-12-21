@@ -69,21 +69,21 @@ X-ray computed tomography \sep Fiber orientation \sep Fiber tracking \sep Finite
 \begin{table}[H]
 \begin{tabular}{|l|p{0.42\textwidth}|p{0.42\textwidth}|}
 \hline
-\textbf{Nr.} & \textbf{Code metadata description} & \textbf{Please fill in this column} \\
+\textbf{Nr} & \textbf{Code metadata description} & \textbf{Metadata} \\
 \hline
-C1 & Current code version & v0.1.0 \\
+C1 & Current code version & v0.1.1 \\
 \hline
-C2 & Permanent GitHub link to code/repository used for this code version & \url{https://github.com/Naruki-Ichihara/inspection} \\
+C2 & Permanent link to code/repository used for this code version & \url{https://doi.org/10.5281/zenodo.25472914} \\
 \hline
-C3 & Legal Code License & MIT License \\
+C3 & Legal code license & MIT License \\
 \hline
 C4 & Code versioning system used & git \\
 \hline
-C5 & Software code languages, tools, and services used & Python, numba \\
+C5 & Software code languages, tools and services used & Python, numba \\
 \hline
-C6 & Compilation requirements, operating environments \& dependencies & Python 3.11 or later; numba, NumPy, SciPy, Pillow, pydicom, PyYAML, tifffile; viewer: PySide6, PyVista, pyvistaqt, Matplotlib; meshes: gmsh. Windows installer available. \\
+C6 & Compilation requirements, operating environments and dependencies & Python 3.11 or later; numba, NumPy, SciPy, Pillow, pydicom, PyYAML, tifffile; viewer: PySide6, PyVista, pyvistaqt, Matplotlib; meshes: gmsh. Windows installer available. \\
 \hline
-C7 & If available Link to developer documentation/manual & \url{https://naruki-ichihara.github.io/inspection/} \\
+C7 & If available, link to developer documentation/manual & \url{https://naruki-ichihara.github.io/inspection/} \\
 \hline
 C8 & Support email for questions & ichihara-naruki@g.ecc.u-tokyo.ac.jp \\
 \hline
@@ -227,7 +227,7 @@ The angle map of Fig.~\ref{fig:example}b was then used to predict the strength (
 
 The wall time of the analysis was measured on a desktop PC (Intel Core Ultra 9 285K, 24 cores, 64~GB of memory, Windows~11 Pro, Python~3.14, NumPy~2.4, Numba~0.65, gmsh~4.15). Three regions of $80 \times 80$, $80 \times 320$ and $80 \times 1280$ voxels in the cross-section, all 400 slices long, were taken in the same ply around the region of Fig.~\ref{fig:example} (S, M and L in Fig.~\ref{fig:walltime}a). The steps from the orientation to the fiber paths were run with the settings of Fig.~\ref{fig:example} on all 24 threads. The reading of the CT image is not included. The median of five runs is reported; the first run, which includes the compilation by Numba, was excluded. The regions contained 49, 189 and 684 fibers (Fig.~\ref{fig:walltime}b), and their analysis took 6, 11 and 34~s (Fig.~\ref{fig:walltime}c). The wall time grew less than in proportion to the volume (Fig.~\ref{fig:walltime}d). InSegt took the largest share in the smaller regions, and the tracking and the mending of the fiber paths in the largest one. The script of the measurement is included in the \texttt{examples} folder of the repository.
 
-The generation of the FE mesh takes longer than all the steps before it. A periodic mesh of region~S with the element sizes of Fig.~\ref{fig:example} had 2.5 million tetrahedra and was generated in 126~s. Most of the time was spent by gmsh: 95~s in meshing the volume and 26~s in cutting the box by the fiber solids. Elements four times longer along the fibers reduced the mesh to 0.64 million tetrahedra and the time to 62~s. The number of elements grows in proportion to the volume, and region~M would need about 10 million tetrahedra. On this PC, meshes of more than about 2.5 million tetrahedra could not be generated because of the memory required by gmsh. The size of a region to be meshed is thus limited by gmsh rather than by the steps of \insp{}.
+The generation of the FE mesh takes longer than all the steps before it. A periodic mesh of region~S with the element sizes of Fig.~\ref{fig:example} had 2.5 million tetrahedra and was generated in 126~s. Most of the time was spent by gmsh: 95~s in meshing the volume and 26~s in cutting the box by the fiber solids. Elements four times longer along the fibers reduced the mesh to 0.64 million tetrahedra and the time to 62~s. The number of elements grows in proportion to the volume, and region~M would need about 10 million tetrahedra.
 
 The quality of the elements was evaluated by the $\gamma$ measure of gmsh, the ratio of the inscribed to the circumscribed radius normalized to one for a regular tetrahedron. In the mesh of region~S, 287 of the 2.5 million tetrahedra had a quality below 0.1, and the lowest was $3 \times 10^{-5}$. In the mesh of Fig.~\ref{fig:example}, 24 tetrahedra were below 0.1, and the lowest was 0.003. Such elements are few, but a single degenerate element can slow down or stop an FE analysis. The Netgen optimizer of gmsh can be enabled in \insp{} to improve them, at an additional cost of time.
 
@@ -261,6 +261,9 @@ The software is used without programming. Experimental researchers install the v
 The author declares no known competing financial interests or personal
 relationships that could have appeared to influence the work reported in this paper.
 
+\section*{Data availability}
+The CT image of the laminate in Section~\ref{sec:examples} is available on Zenodo (\url{https://doi.org/10.5281/zenodo.25473271}) as scene files of \insp{}, together with the analysis results, the FE meshes and the results of the FE analyses of~\cite{ichiharaXrayTomographybasedPeriodic2026}. One scene holds the region of Fig.~\ref{fig:example}, and another the regions S, M and L of Fig.~\ref{fig:walltime}. The scene files open in the viewer and serve as sample data for the code snippets of Section~\ref{sec:snippets} and the scripts in the \texttt{examples} folder of the repository.
+
 \bibliographystyle{elsarticle-num}
 \bibliography{refs}
 
@@ -270,11 +273,11 @@ relationships that could have appeared to influence the work reported in this pa
 \begin{table}[H]
 \begin{tabular}{|l|p{0.42\textwidth}|p{0.42\textwidth}|}
 \hline
-\textbf{Nr.} & \textbf{(Executable) software metadata description} & \textbf{Please fill in this column} \\
+\textbf{Nr} & \textbf{(Executable) software metadata description} & \textbf{Metadata} \\
 \hline
-S1 & Current software version & v0.1.0 \\
+S1 & Current software version & v0.1.1 \\
 \hline
-S2 & Permanent link to executables of this version & \url{https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.0} (\texttt{inspection-setup-0.1.0.exe}) \\
+S2 & Permanent link to executables of this version & \url{https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.1} (\texttt{inspection-setup-0.1.1.exe}) \\
 \hline
 S3 & Legal Software License & MIT License; the bundled gmsh is distributed under the GNU GPL \\
 \hline
