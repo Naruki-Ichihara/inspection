@@ -72,6 +72,7 @@ const config = {
         },
         items: [
           {type: 'docSidebar', sidebarId: 'guides', position: 'left', label: 'Guides'},
+          {type: 'docSidebar', sidebarId: 'gui', position: 'left', label: 'GUI'},
           {type: 'docSidebar', sidebarId: 'api', position: 'left', label: 'API reference'},
           {
             href: 'https://github.com/Naruki-Ichihara/inspection',
