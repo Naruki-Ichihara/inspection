@@ -1,12 +1,12 @@
 """Wall time from the CT region to the fibre paths, for regions of three sizes
 (``examples/bench_walltime.py``, its table ``examples/bench_walltime.csv``). (a) The
-CT block around the regions in 3D (as Fig. 3f), the regions outlined; (b) the fibre
-paths tracked in each region (``examples/bench_walltime_paths.npz``) in 3D, coloured by
-their angle to
-the paths' mean direction (as Fig. 3f), the regions side by side along z in one scene to
-one scale (parallel projection, the view of Fig. 3f); (c) the median time of each step,
-stacked, per region; (d) the time of each step against the number of voxels, log-log (the
-colours of (c)), with a line proportional to the volume.
+regions on one CT cross-section (as Fig. S1 of the Composites A paper): y along the page,
+x down, one scale, S and M on the first line and L on the second, left-aligned, S marked in
+M and L; (b) the fibre paths tracked in each region (``examples/bench_walltime_paths.npz``)
+seen along x, y along the page and z down, the regions side by side to one scale, coloured
+by their angle to the paths' mean direction; (c) the median time of each step, stacked,
+per region; (d) the time of each step against the number of voxels, log-log (the colours
+of (c)), with a line proportional to the volume.
 
     python fig_walltime.py
 """
@@ -18,8 +18,10 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from fig_example import ANGLE, ANGLE_CMAP, OUTLINE, UP, VIEW, _info, _volume
+from fig_example import ANGLE, ANGLE_CMAP, _info, _volume
 from figstyle import MM, NPG, WIDTH, save
+from matplotlib.collections import LineCollection
+from matplotlib.patches import Rectangle
 from matplotlib.ticker import NullFormatter
 
 TABLE = Path(__file__).resolve().parents[2] / "examples" / "bench_walltime.csv"
@@ -32,15 +34,12 @@ GROUPS = (  # label, the table's steps summed, colour
     ("Cross-sections", ("cross-sections",), NPG[2]),
     ("Tracking and mending", ("paths (total)",), NPG[3]),
 )
-HEIGHT = 120.0  # mm
 NAMES = ("S", "M", "L")  # the regions, by size
-CT_PAD = (40, 130)  # (a): voxels shown beyond the regions at the high x and along y (the
-# block starts at the regions' low x, so their outlines lie on the face seen)
-GAP = 80.0  # (b): voxels between the regions along z
-RESOLUTION = (9600, 4000)  # (b): rendered well above 600 dpi at the printed size
-DPI = 1200  # the rendering of (b) is kept at its detail
-TUBE = 1.6  # (b): voxels, the paths' tube radius
-
+SLICE = 200  # (a): z of the cross-section
+VOXEL = 0.496  # um
+BAR = 50.0  # um: the scale bars
+LABEL = 5.0  # mm above each image, for its name
+PATH_LW = 0.3  # (b): pt
 
 def table():
     """``(sizes, {step: times})`` of the medians (the JIT run left out)."""
@@ -63,147 +62,102 @@ def regions(sizes):
     return [(centre - size // 2, roi["x"][0]) for size in sizes]
 
 
-def _camera(pl, bounds=None):
-    """The view of Fig. 3f, parallel projection, on everything drawn (or ``bounds``)."""
-    b = np.array(pl.bounds if bounds is None else bounds).reshape(3, 2)
-    centre = b.mean(1)
-    pl.enable_parallel_projection()
-    pl.camera.focal_point = centre
-    pl.camera.position = centre + 1e4 * np.asarray(VIEW) / np.linalg.norm(VIEW)
-    pl.camera.up = UP
-    pl.reset_camera()
-    pl.render()
-
-
-def _shot(pl, points):
-    """The render cut to what is drawn, and ``points`` (world) as (column, row) in it."""
-    shown = []
-    for pt in points:
-        pl.renderer.SetWorldPoint(*pt, 1.0)
-        pl.renderer.WorldToDisplay()
-        x, y, _ = pl.renderer.GetDisplayPoint()
-        shown.append((x, RESOLUTION[1] - y))
-    img = pl.screenshot(transparent_background=True, return_img=True)
-    pl.close()
-    rows, cols = np.where(img[..., 3] > 0)
-    r0, c0 = rows.min(), cols.min()
-    img = img[r0 : rows.max() + 1, c0 : cols.max() + 1]
-    return img, [(x - c0, y - r0) for x, y in shown]
-
-
-def _face(img2d, origin, u, v):
-    """A rectangle at ``origin`` spanned by unit vectors ``u`` (columns) and ``v`` (rows),
-    coloured by ``img2d``."""
-    import pyvista as pv
-
-    nv, nu = img2d.shape
-    A, B = np.meshgrid(np.arange(nu, dtype=float), np.arange(nv, dtype=float))
-    pts = np.asarray(origin) + A[..., None] * np.asarray(u) + B[..., None] * np.asarray(v)
-    g = pv.StructuredGrid(pts[..., 0], pts[..., 1], pts[..., 2])
-    g.point_data["grey"] = np.asarray(img2d, np.float32).ravel(order="F")
-    return g
-
-
-def render_ct(sizes):
-    """The CT block around the regions, its three faces turned to the camera with their
-    grey values, the regions outlined; the image and where each label goes."""
-    import pyvista as pv
-
+def ct_panel(fig, sizes, top, height) -> float:
+    """(a) at ``top`` (mm from the figure's top); the mm it takes."""
     corners = regions(sizes)
-    y0 = min(y for y, _ in corners) - CT_PAD[1]
-    y1 = max(y + s for (y, _), s in zip(corners, sizes, strict=True)) + CT_PAD[1]
-    x0, x1 = corners[0][1], corners[0][1] + X + CT_PAD[0]
-    z0, z1 = 0, Z
     vol = _volume()
     lo, hi = _info()["window"]
-    # the faces seen from VIEW: low x, low y, high z
-    faces = [
-        _face(np.asarray(vol[z1 - 1, y0:y1, x0:x1]), (x0, y0, z1 - 1), (1, 0, 0), (0, 1, 0)),
-        _face(np.asarray(vol[z0:z1, y0, x0:x1]), (x0, y0, z0), (1, 0, 0), (0, 0, 1)),
-        _face(np.asarray(vol[z0:z1, y0:y1, x0]), (x0, y0, z0), (0, 1, 0), (0, 0, 1)),
-    ]
-    pl = pv.Plotter(off_screen=True, window_size=RESOLUTION)
-    pl.set_background("white")
-    for f in faces:
-        pl.add_mesh(f, scalars="grey", cmap="gray", clim=(lo, hi), lighting=False,
-                    show_scalar_bar=False)  # fmt: skip
-    labels = []
-    for (y, x), size in zip(corners, sizes, strict=True):
-        box = pv.Box((x - 0.5, x + X - 0.5, y - 0.5, y + size - 0.5, z0 - 0.5, z1 - 0.5))
-        pl.add_mesh(box.extract_feature_edges(boundary_edges=False, manifold_edges=False),
-                    color=NPG[0], line_width=18, lighting=False)  # fmt: skip
-        labels.append((x, y, z1))  # the region's corner on the face at the high z
-    _camera(pl, (x0, x1, y0, y1, z0, z1))
-    return _shot(pl, labels)
+    scale = WIDTH["double"] / sizes[-1]  # mm per voxel: L across the page
+    row = X * scale
+    lines = [((0, 1), LABEL), ((2,), LABEL + row + LABEL)]  # S and M, then L
+    sy = corners[0][0]  # S, marked in M and L
+    for members, y_top in lines:
+        left = 0.0
+        for k in members:
+            (y0, x0), size = corners[k], sizes[k]
+            w = size * scale
+            ax = fig.add_axes([left / WIDTH["double"], 1 - (top + y_top + row) / height,
+                               w / WIDTH["double"], row / height])  # fmt: skip
+            img = np.asarray(vol[SLICE, y0 : y0 + size, x0 : x0 + X])
+            ext = (y0, y0 + size, x0 + X, x0)
+            ax.imshow(img.T, cmap="gray", vmin=lo, vmax=hi, interpolation="nearest", extent=ext)
+            if k:
+                ax.add_patch(Rectangle((sy, x0), sizes[0], X, fill=False, ec="white", lw=1.0,
+                                       ls=(0, (3, 2))))  # fmt: skip
+            ax.set_xlim(y0, y0 + size)
+            ax.set_ylim(x0 + X, x0)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.text(0, 1.06, NAMES[k], transform=ax.transAxes, ha="left", va="bottom")
+            left += w + 4.0
+    # the scale bar to the right of M
+    x = (sizes[0] + sizes[1]) * scale + 8.0 + 4.0
+    y = top + LABEL + row / 2
+    _scale_bar(fig, x, y, scale, height)
+    return 2 * (LABEL + row)
 
 
-def ct_panel(ax, img, labels) -> None:
-    """The CT block in 3D with the regions outlined and named."""
-    ax.imshow(img, interpolation="lanczos")
-    for (x, y), name in zip(labels, NAMES, strict=True):
-        ax.annotate(name, (x, y), xytext=(0, 6), textcoords="offset points", ha="center",
-                    va="bottom", color=NPG[0], fontweight="bold")  # fmt: skip
-    ax.set_xlim(0, img.shape[1])
-    ax.set_ylim(img.shape[0], -0.08 * img.shape[0])
-    ax.axis("off")
+def _scale_bar(fig, x, y, scale, height) -> None:
+    """A ``BAR`` um bar from ``x`` (mm) at ``y`` (mm from the top), its label under it."""
+    length = BAR / VOXEL * scale
+    fx = lambda v: v / WIDTH["double"]  # noqa: E731
+    fy = lambda v: 1 - v / height  # noqa: E731
+    fig.add_artist(plt.Line2D([fx(x), fx(x + length)], [fy(y)] * 2, color="black", lw=1.5,
+                              solid_capstyle="butt"))  # fmt: skip
+    fig.text(fx(x + length / 2), fy(y + 1.0), f"{BAR:g} \u00b5m", ha="center", va="top")
 
 
-def render_paths(sizes):
-    """The paths of the regions as tubes coloured by their angle to the mean direction of
-    all the paths (deg, on ``ANGLE``), side by side along z in one scene (one camera,
-    parallel projection: one scale), with the outlines of the regions; the image cut to
-    what is drawn, and where the label of each region goes in it (column, row)."""
-    import pyvista as pv
-
+def paths(sizes):
+    """Per region, the paths as (z, y, x) arrays, and the mean direction of all of them."""
     stored = np.load(PATHS)
-    paths = []  # per region, (x, y, z) of each path, z shifted along
-    for k, size in enumerate(sizes):
+    out = []
+    for size in sizes:
         pts, off = stored[f"centres_{size}"], stored[f"offsets_{size}"]
-        shift = k * (Z + GAP)
-        paths.append([np.column_stack([pts[a:b, 2], pts[a:b, 1], pts[a:b, 0] + shift])
-                      for a, b in zip(off[:-1], off[1:], strict=True)])  # fmt: skip
-    tangents = [[np.gradient(p, axis=0) for p in ps if len(p) > 1] for ps in paths]
-    tangents = [[t / np.linalg.norm(t, axis=1, keepdims=True) for t in ts] for ts in tangents]
-    mean = np.vstack([t for ts in tangents for t in ts]).mean(0)
-    mean /= np.linalg.norm(mean)
+        out.append([pts[a:b] for a, b in zip(off[:-1], off[1:], strict=True) if b - a > 1])
+    tangents = [np.gradient(p, axis=0) for ps in out for p in ps]
+    mean = np.vstack([t / np.linalg.norm(t, axis=1, keepdims=True) for t in tangents]).mean(0)
+    return out, mean / np.linalg.norm(mean)
 
-    pl = pv.Plotter(off_screen=True, window_size=RESOLUTION)
-    pl.set_background("white")
-    boxes = []
-    for k, (size, ps) in enumerate(zip(sizes, paths, strict=True)):
-        for p in ps:
-            if len(p) < 2:
-                continue
-            line = pv.Spline(p, len(p))
-            t = np.gradient(np.asarray(line.points), axis=0)
+
+def paths_panel(fig, sizes, top, height) -> float:
+    """(b) at ``top`` (mm from the figure's top), the angle's colour bar to its right; the
+    mm it takes."""
+    ps, mean = paths(sizes)
+    gap = 4.0  # mm between the regions
+    room = 32.0  # mm at the right for the colour bar
+    scale = (WIDTH["double"] - room - 2 * gap) / sum(sizes)
+    tall = Z * scale
+    norm = plt.Normalize(*ANGLE)
+    left = 0.0
+    for k, size in enumerate(sizes):
+        w = size * scale
+        ax = fig.add_axes([left / WIDTH["double"], 1 - (top + LABEL + tall) / height,
+                           w / WIDTH["double"], tall / height])  # fmt: skip
+        segs, tilt = [], []
+        for p in ps[k]:
+            t = np.gradient(p, axis=0)
             t /= np.linalg.norm(t, axis=1, keepdims=True)
-            line.point_data["tilt"] = np.degrees(np.arccos(np.clip(np.abs(t @ mean), 0, 1)))
-            pl.add_mesh(line.tube(radius=TUBE, n_sides=8), scalars="tilt", cmap=ANGLE_CMAP,
-                        clim=ANGLE, show_scalar_bar=False, ambient=0.3)  # fmt: skip
-        box = (0, X, 0, size, k * (Z + GAP), k * (Z + GAP) + Z)
-        pl.add_mesh(pv.Box(box).outline(), color=OUTLINE, line_width=6)
-        boxes.append(box)
-    _camera(pl)
-    points = [(a, b, c) for box in boxes for a in box[:2] for b in box[2:4] for c in box[4:]]
-    img, shown = _shot(pl, points)
-    shown = np.array(shown).reshape(len(boxes), 8, 2)
-    # under the lowest corner of each box, at its middle across
-    return img, [(c[:, 0].mean(), c[:, 1].max()) for c in shown]
-
-
-def paths_panel(ax, cax, img, labels) -> None:
-    """The rendered paths, each region labelled, and the colour bar of their angle."""
-    ax.imshow(img, interpolation="lanczos")
-    for (x, y), name in zip(labels, NAMES, strict=True):
-        ax.text(x, y + 0.02 * img.shape[0], name, ha="center", va="top")
-    ax.set_xlim(0, img.shape[1])
-    ax.set_ylim(img.shape[0] * 1.1, 0)
-    ax.axis("off")
-    bar = plt.cm.ScalarMappable(plt.Normalize(*ANGLE), ANGLE_CMAP)
-    cb = ax.figure.colorbar(bar, cax=cax, orientation="horizontal")
-    cb.set_label("Angle to the mean direction (°)", fontsize=8)
-    cb.ax.xaxis.set_label_position("top")
-    cb.ax.tick_params(labelsize=8, direction="in")
+            a = np.degrees(np.arccos(np.clip(np.abs(t @ mean), 0, 1)))
+            yz = p[:, [1, 0]]
+            segs.append(np.stack([yz[:-1], yz[1:]], axis=1))
+            tilt.append(0.5 * (a[:-1] + a[1:]))
+        lc = LineCollection(np.concatenate(segs), cmap=ANGLE_CMAP, norm=norm, lw=PATH_LW,
+                            capstyle="round")  # fmt: skip
+        lc.set_array(np.concatenate(tilt))
+        ax.add_collection(lc)
+        ax.set_xlim(0, size)
+        ax.set_ylim(Z, 0)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.text(0, 1.02, NAMES[k], transform=ax.transAxes, ha="left", va="bottom")
+        left += w + gap
+    cax = fig.add_axes([(left + 4.0) / WIDTH["double"], 1 - (top + LABEL + tall) / height,
+                        2.0 / WIDTH["double"], 0.6 * tall / height])  # fmt: skip
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm, ANGLE_CMAP), cax=cax)
+    cb.set_label("Angle to the mean\ndirection (°)")
+    cb.ax.tick_params(direction="in")
+    _scale_bar(fig, left + 4.0, top + LABEL + 0.15 * tall, scale, height)
+    return LABEL + tall
 
 
 def main() -> None:
@@ -211,17 +165,26 @@ def main() -> None:
     voxels = X * sizes * Z
     fibres = t["fibres (count)"].astype(int)
     groups = [(label, sum(t[s] for s in steps), c) for label, steps, c in GROUPS]
-    renders = [render_ct(sizes), render_paths(sizes)]  # (a), (b): their shapes set the row
 
-    fig = plt.figure(figsize=(WIDTH["double"] * MM, HEIGHT * MM), layout="constrained")
-    grid = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.72])
-    top = grid[0, :].subgridspec(1, 2, width_ratios=[i.shape[1] / i.shape[0] for i, _ in renders])
-    cx, dx = fig.add_subplot(top[0]), fig.add_subplot(top[1])
-    low = grid[1, :].subgridspec(1, 3, width_ratios=[1.0, 0.42, 1.0])
-    a, key, b = (fig.add_subplot(low[i]) for i in range(3))
+    scale = WIDTH["double"] / sizes[-1]
+    top_a = 6.0
+    top_b = top_a + 2 * (LABEL + X * scale) + 7.0
+    tall_b = Z * (WIDTH["double"] - 32.0 - 8.0) / sizes.sum()
+    top_c = top_b + LABEL + tall_b + 9.0
+    low = 58.0  # mm: (c) and (d) with their tick labels
+    height = top_c + low
+    fig = plt.figure(figsize=(WIDTH["double"] * MM, height * MM))
+    ct_panel(fig, sizes, top_a, height)
+    paths_panel(fig, sizes, top_b, height)
+    for letter, y in zip("ab", (top_a, top_b), strict=True):
+        fig.text(0, 1 - (y - 1.0) / height, f"({letter})", fontweight="bold", va="bottom")
+
+    grid = fig.add_gridspec(1, 3, width_ratios=[1.2, 0.4, 0.9], left=0.06, right=0.99,
+                            top=1 - (top_c + 2.0) / height, bottom=20.0 / height,
+                            wspace=0.45)  # fmt: skip
+    a, key, b = (fig.add_subplot(grid[i]) for i in range(3))
     key.axis("off")
-    cax = dx.inset_axes([0.02, 0.9, 0.4, 0.045])
-    # (a) stacked
+    # (c) stacked
     pos = np.arange(len(sizes))
     bottom = np.zeros(len(sizes))
     for label, v, c in groups:
@@ -237,7 +200,7 @@ def main() -> None:
     a.set_ylabel("Wall time (s)")
     axes_style(a)
 
-    # (b) log-log against the volume
+    # (d) log-log against the volume
     for _, v, c in groups:  # the colours of (c)
         b.plot(voxels, v, "o-", color=c, ms=4, lw=1.0)
     b.plot(voxels, t["total"], "s-", color="black", ms=4, lw=1.0, label="Total")
@@ -255,13 +218,9 @@ def main() -> None:
     handles = a.get_legend_handles_labels()[0] + b.get_legend_handles_labels()[0]
     key.legend(handles=handles, loc="center", fontsize=8, frameon=False)  # shared by (c), (d)
     axes_style(b)
-
-    ct_panel(cx, *renders[0])
-    paths_panel(dx, cax, *renders[1])
-
-    for ax, letter in zip((cx, dx, a, b), "abcd", strict=True):
+    for ax, letter in zip((a, b), "cd", strict=True):
         ax.set_title(f"({letter})", loc="left", fontweight="bold")
-    save(fig, "fig_walltime", dpi=DPI)
+    save(fig, "fig_walltime")
 
 
 if __name__ == "__main__":
