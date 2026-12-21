@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://doi.org/10.5281/zenodo.25369293"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25369293.svg" alt="DOI"/></a>
+  <a href="https://doi.org/10.5281/zenodo.25472914"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25472914.svg" alt="DOI"/></a>
 </p>
 
 <picture>
@@ -143,8 +143,8 @@ latest version.
 
 | Version | Date | DOI | Changes |
 |---|---|---|---|
-| [v0.1.1](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.1) | 2026-12-21 | [10.5281/zenodo.25472914](https://doi.org/10.5281/zenodo.25472914) | Imports keep the session when memory allows; fixes in Edit → Axes, Track and the layup table |
-| [v0.1.0](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.0) | 2026-12-18 | [10.5281/zenodo.25369294](https://doi.org/10.5281/zenodo.25369294) | Large regions mended much faster; orientation memory estimate close to the use; tracking window readable in the dark theme |
+| [v0.1.1](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.1) | 2026-12-21 | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25472914.svg)](https://doi.org/10.5281/zenodo.25472914) | Imports keep the session when memory allows; fixes in Edit → Axes, Track and the layup table |
+| [v0.1.0](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.0) | 2026-12-18 | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25369294.svg)](https://doi.org/10.5281/zenodo.25369294) | Large regions mended much faster; orientation memory estimate close to the use; tracking window readable in the dark theme |
 
 ## Citation
 
