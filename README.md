@@ -134,6 +134,18 @@ python packaging/build.py   # packaging/output/inspection-setup-<version>.exe
 It builds the app, stages each plugin as a component, makes the installer, then installs
 it into a temporary folder to check that every plugin is found, and uninstalls it.
 
+## Releases
+
+Each release on [GitHub](https://github.com/Naruki-Ichihara/inspection/releases) carries
+the Windows installer and is archived on Zenodo with a DOI of its own.
+[10.5281/zenodo.25369293](https://doi.org/10.5281/zenodo.25369293) always resolves to the
+latest version.
+
+| Version | Date | DOI | Changes |
+|---|---|---|---|
+| [v0.1.1](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.1) | 2026-12-21 | [10.5281/zenodo.25472914](https://doi.org/10.5281/zenodo.25472914) | Imports keep the session when memory allows; fixes in Edit → Axes, Track and the layup table |
+| [v0.1.0](https://github.com/Naruki-Ichihara/inspection/releases/tag/v0.1.0) | 2026-12-18 | [10.5281/zenodo.25369294](https://doi.org/10.5281/zenodo.25369294) | Large regions mended much faster; orientation memory estimate close to the use; tracking window readable in the dark theme |
+
 ## Citation
 
 If you use `inspection`, please cite the software (GitHub: *Cite this repository*, from
