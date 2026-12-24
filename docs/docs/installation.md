@@ -46,12 +46,19 @@ Public License (version 2 or later); the rest of inspection is under the MIT Lic
 pip install -e .              # the package
 pip install -e ".[gui]"       # plus the viewer (PySide6, pyvista, pyvistaqt, matplotlib)
 pip install -e ".[gui,mesh]"  # plus gmsh for FE meshes
-pip install -e ".[dev]"       # plus test and lint tools
+pip install -e ".[dev,gui]"   # plus test and lint tools (the tests need the viewer)
 ```
 
 Python 3.11 or later. Runtime dependencies: numba, numpy, pillow, pydicom, pyyaml, scipy,
 tifffile. Start the viewer with `inspection-gui`. From Python, every plugin is available; FE
 meshes need the `mesh` extra (gmsh).
+
+On Linux, gmsh needs the OpenGL utility library (libGLU), which a minimal system may
+lack:
+
+```bash
+sudo apt install libglu1-mesa
+```
 
 ## Building the installer
 

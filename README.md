@@ -74,6 +74,13 @@ pip install -e ".[gui,mesh,dev]"   # plus gmsh for FE meshes, and test and lint 
 
 Python 3.11 or later. Start the viewer with `inspection-gui`.
 
+On Linux, gmsh needs the OpenGL utility library (libGLU), which a minimal system may
+lack:
+
+```bash
+sudo apt install libglu1-mesa
+```
+
 On Windows, the viewer also comes as an installer (`inspection-setup-<version>.exe`):
 installed per user, no administrator rights needed. Each plugin (Composites, InSegt, UD
 fiber tracking, FE mesh) is a component of the installer, all selected by default; the
@@ -94,7 +101,7 @@ Runnable scripts in `examples/`; without input data they run on a synthetic volu
 pip install -e ".[dev,gui,mesh]"
 pytest                          # everything
 pytest tests/test_insegt.py     # one module
-pytest -k "not gui"             # without the viewer
+pytest -k "not gui"             # all but the viewer tests
 ```
 
 The tests are in `tests/`, one module per area:
@@ -113,8 +120,9 @@ Reference values are in `tests/data/reference_*.npz`, each made once by the
 `make_reference_*.py` script beside it from another implementation: scikit-image for the
 Otsu threshold, Structure Tensor GUI (the predecessor of `inspection`) for orientation,
 shear law and strength, and the original computations of the kinking models. The tests
-compare against the saved files and need none of these installed. The viewer tests are
-skipped without the `gui` extra and the FE mesh tests without gmsh. The tests use a
+compare against the saved files and need none of these installed. The `gui` extra is
+required: pytest-qt is set to PySide6 and pytest does not start without it, even when
+the viewer tests are deselected. The FE mesh tests are skipped without gmsh. The tests use a
 temporary folder for user materials and viewer settings, so they leave the user's own
 untouched.
 
