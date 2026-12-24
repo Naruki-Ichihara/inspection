@@ -216,8 +216,8 @@ and the papers of the methods you use:
 }
 
 @misc{ichihara2026periodic,
-  title        = {X-ray tomography-based periodic three-dimensional meshes of unidirectional carbon fiber reinforced plastics},
-  author       = {Ichihara, Naruki and Oshima, Sota and Nishiguchi, Ryoma and Takahashi, Kosuke and Higuchi, Ryo and Yokozeki, Tomohiro},
+  title        = {X-ray tomography-based periodic three-dimensional meshes of unidirectional carbon fiber-reinforced plastics},
+  author       = {Ichihara, Naruki and Oshima, Sota and Kumagai, Ryo and Takahashi, Kosuke and Higuchi, Ryo and Yokozeki, Tomohiro},
   year         = {2026},
   howpublished = {Manuscript}
 }

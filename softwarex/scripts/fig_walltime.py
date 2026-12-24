@@ -179,11 +179,14 @@ def main() -> None:
     for letter, y in zip("ab", (top_a, top_b), strict=True):
         fig.text(0, 1 - (y - 1.0) / height, f"({letter})", fontweight="bold", va="bottom")
 
-    grid = fig.add_gridspec(1, 3, width_ratios=[1.2, 0.4, 0.9], left=0.06, right=0.99,
-                            top=1 - (top_c + 2.0) / height, bottom=20.0 / height,
-                            wspace=0.45)  # fmt: skip
-    a, key, b = (fig.add_subplot(grid[i]) for i in range(3))
-    key.axis("off")
+    # (c) and (d) of one size, from the left; the right is left empty
+    panel_w, gap, left = 62.0, 18.0, 14.0  # mm
+    panel_h = low - 2.0 - 20.0
+    a, b = (
+        fig.add_axes((x / WIDTH["double"], 20.0 / height,
+                      panel_w / WIDTH["double"], panel_h / height))  # fmt: skip
+        for x in (left, left + panel_w + gap)
+    )
     # (c) stacked
     pos = np.arange(len(sizes))
     bottom = np.zeros(len(sizes))
@@ -198,6 +201,7 @@ def main() -> None:
     a.set_ylim(0, bottom.max() * 1.2)
     a.set_xlabel("Region (voxels)")
     a.set_ylabel("Wall time (s)")
+    a.legend(loc="upper left", fontsize=8, frameon=False)
     axes_style(a)
 
     # (d) log-log against the volume
@@ -215,11 +219,12 @@ def main() -> None:
     b.set_xlabel("Voxels in the region (millions)")
     b.set_ylabel("Wall time (s)")
     b.yaxis.set_minor_formatter(NullFormatter())
-    handles = a.get_legend_handles_labels()[0] + b.get_legend_handles_labels()[0]
-    key.legend(handles=handles, loc="center", fontsize=8, frameon=False)  # shared by (c), (d)
+    b.legend(loc="upper left", fontsize=8, frameon=False)  # the steps' colours as in (c)
     axes_style(b)
-    for ax, letter in zip((a, b), "cd", strict=True):
-        ax.set_title(f"({letter})", loc="left", fontweight="bold")
+    # (c) at the left edge under (a) and (b); (d) as far left of its axes
+    for x, letter in ((0.0, "c"), (panel_w + gap, "d")):
+        fig.text(x / WIDTH["double"], 1 - (top_c - 1.0) / height, f"({letter})",
+                 fontweight="bold", va="bottom")  # fmt: skip
     save(fig, "fig_walltime")
 
 
