@@ -171,7 +171,7 @@ and the papers of the methods you use:
 | Gradual kinking model: kink initiation in compression and bending of UD beams and laminates | `plugin.composites.gkm` | Ichihara et al., SSRN preprint 7747279 (2026), under review, [doi:10.2139/ssrn.7747279](https://doi.org/10.2139/ssrn.7747279) |
 | Near-surface model: kink initiation of a UD ply under a strain gradient | `plugin.composites.nsm` | Ichihara et al., SSRN preprint 7798698 (2026), under review, [doi:10.2139/ssrn.7798698](https://doi.org/10.2139/ssrn.7798698) |
 | Fiber tracking and mending, periodic fiber paths and FE meshes | `plugin.ud_fiber_track` | Ichihara et al., SSRN preprint 7860298 (2026), under review, [SSRN 7860298](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7860298) |
-| Dictionary-based interactive segmentation (InSegt) | `plugin.insegt` | Dahl and Dahl, SCIA 2015, [doi:10.1007/978-3-319-19665-7_3](https://doi.org/10.1007/978-3-319-19665-7_3); Dahl et al., [arXiv:1809.02226](https://arxiv.org/abs/1809.02226) |
+| Dictionary-based interactive segmentation (InSegt) | `plugin.insegt` | Dahl and Dahl, SCIA 2015, [doi:10.1007/978-3-319-19665-7_3](https://doi.org/10.1007/978-3-319-19665-7_3); Dahl et al., CVPR Workshops 2020, [doi:10.1109/CVPRW50498.2020.00505](https://doi.org/10.1109/CVPRW50498.2020.00505) |
 | Fiber orientation by structure tensor analysis | `orientation`, `structure_tensor` | Jeppesen et al., Compos. Part A 149 (2021) 106541, [doi:10.1016/j.compositesa.2021.106541](https://doi.org/10.1016/j.compositesa.2021.106541) |
 | Mesh generation (gmsh) | `plugin.ud_fiber_track.mesh` | Geuzaine and Remacle, Int. J. Numer. Methods Eng. 79 (2009) 1309–1331, [doi:10.1002/nme.2579](https://doi.org/10.1002/nme.2579) |
 
@@ -235,12 +235,13 @@ and the papers of the methods you use:
   doi       = {10.1007/978-3-319-19665-7_3}
 }
 
-@misc{dahl2018propagation,
-  title         = {Content-based propagation of user markings for interactive segmentation of patterned images},
-  author        = {Dahl, Vedrana Andersen and Emerson, Monica Jane and Trinderup, Camilla Himmelstrup and Dahl, Anders Bjorholm},
-  year          = {2018},
-  eprint        = {1809.02226},
-  archiveprefix = {arXiv}
+@inproceedings{dahl2020propagation,
+  title     = {Content-based propagation of user markings for interactive segmentation of patterned images},
+  author    = {Dahl, Vedrana A. and Emerson, Monica J. and Trinderup, Camilla H. and Dahl, Anders B.},
+  booktitle = {2020 IEEE/CVF Conference on Computer Vision and Pattern Recognition Workshops (CVPRW)},
+  pages     = {4280--4288},
+  year      = {2020},
+  doi       = {10.1109/CVPRW50498.2020.00505}
 }
 
 @article{jeppesen2021structure,
